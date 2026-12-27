@@ -1,0 +1,29 @@
+# ESP-IDF
+build/
+sdkconfig.old
+managed_components/
+dependencies.lock
+
+app_config.h
+
+# KiCad
+*-backups/
+.history/
+~*.lck
+*.kicad_pcb-bak
+*.kicad_sch-bak
+fp-info-cache
+*.kicad_prl
+*.step
+*.dxf
+*.stp
+
+# CLion / JetBrains
+.idea/
+cmake-build-*/
+
+#DOC
+doc/
+
+#CAD
+cad/

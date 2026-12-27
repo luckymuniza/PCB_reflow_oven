@@ -1,0 +1,44 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+/* Oven controller. Runs the saved profile against TC1, or holds a fixed
+ * manual power, and applies the safety cutoffs in both. All work happens in
+ * controller_tick(), called once per sample by the sampling loop; the HTTP
+ * layer only sends commands and reads status. */
+
+typedef enum {
+    CTRL_IDLE,      /* heater off */
+    CTRL_MANUAL,    /* fixed power set from the page */
+    CTRL_RUNNING,   /* following the profile */
+    CTRL_DONE,      /* profile finished, heater off */
+    CTRL_FAULT,     /* safety trip, heater off; latched until Stop */
+} ctrl_state_t;
+
+typedef struct {
+    ctrl_state_t state;
+    const char  *reason;        /* fault text, NULL unless CTRL_FAULT */
+    uint16_t     power_pm;      /* heater power applied, per mille */
+    bool         sp_valid;      /* a profile run is producing a target */
+    int32_t      sp_cc;         /* target temperature, centi-degrees */
+    bool         session_valid;     /* a run or manual session has started */
+    uint32_t     session_start_ms;  /* device time it started; the page's time 0 */
+    uint32_t     run_s;         /* seconds into the run */
+    uint32_t     duration_s;    /* time of the last profile point */
+} ctrl_status_t;
+
+void controller_init(void);
+
+/* Feed one TC1 reading; computes and applies the heater power, and reports
+ * the resulting status for logging. now_ms is device time (esp_timer). */
+void controller_tick(uint32_t now_ms, int32_t t1_cc, bool t1_valid,
+                     ctrl_status_t *out);
+
+/* Commands. Each returns NULL on success or a short reason it was refused. */
+const char *controller_start(void);             /* run the active profile */
+const char *controller_manual(uint16_t power_pm);
+void        controller_stop(void);              /* heater off, clears a fault */
+
+void        controller_status(ctrl_status_t *out);
+const char *controller_state_name(ctrl_state_t s);
