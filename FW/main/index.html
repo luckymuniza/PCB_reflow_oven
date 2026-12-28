@@ -194,6 +194,9 @@ applyTheme();
         <button id="fstart" title="Also applies a new speed while the fan runs">Start fan</button>
         <button id="fstop">Stop fan</button>
       </div>
+      <div class="row">
+        <label class="f" title="The speed goes up and down around the set value. Applied with Start fan."><input id="fvary" type="checkbox">vary fan speed</label>
+      </div>
       <div class="note" id="fmsg"></div>
       <div class="note" id="cmsg"></div>
     </div>
@@ -272,6 +275,7 @@ var profBusy = false;        // a profile request is on its way
 var profile = [];            // [{t: s, v: degC}], always sorted by time
 var sel = -1;                // selected profile point, -1 = none
 var savedText = "";          // serialised form of what the ESP holds
+var startedRun = null;       // {name, points} last started from this page
 var plotMap = null;          // last draw's coordinate mapping, for clicks
 
 var cv = document.getElementById("cv");
@@ -994,7 +998,10 @@ function startRun(){
   var last = profile[profile.length - 1].t;
   if (!confirm("Start heating the oven with profile \"" + activeName() + "\" (" + last + " s)?")) return;
   (isDirty() ? saveProfile() : Promise.resolve())
-    .then(function(){ return command("cmd=start&id=" + activeId); })
+    .then(function(){
+      startedRun = { name: activeName(), points: parsePoints(savedText) };
+      return command("cmd=start&id=" + activeId);
+    })
     .catch(function(){});
 }
 
@@ -1015,7 +1022,7 @@ function startFan(){
   var ok = s !== "" && isFinite(v) && v === Math.round(v) && v >= 0 && v <= 100;
   $("fs").classList.toggle("bad", !ok);
   if (!ok){ setCtlMsg("fan speed must be a whole number 0..100", true); return; }
-  command("cmd=start&speed=" + v, "/api/fan");
+  command("cmd=start&speed=" + v + ($("fvary").checked ? "&vary=1" : ""), "/api/fan");
 }
 
 var fanFilled = false;       // the saved speed is offered once, on page load
@@ -1024,6 +1031,7 @@ function updateFan(f){
   if (!fanFilled){
     fanFilled = true;
     if (f.saved !== undefined && $("fs").value === "") $("fs").value = f.saved;
+    $("fvary").checked = f.state === "running" && f.vary > 0;
   }
   var text, bad = false;
   if (f.busy) text = "Fan: sending\u2026";
@@ -1031,7 +1039,7 @@ function updateFan(f){
   else if (f.state === "offline") text = "Fan: inverter does not answer";
   else if (f.fault){ text = "Fan: inverter fault " + f.fault; bad = true; }
   // The speed is unknown (0) when the ESP restarted with the fan running.
-  else if (f.state === "running") text = "Fan running" + (f.speed ? ", " + f.speed + " %" : "");
+  else if (f.state === "running") text = "Fan running" + (f.speed ? ", " + f.speed + (f.vary ? " \u00b1 " + f.vary : "") + " %" : "");
   else text = "Fan stopped";
   $("fmsg").textContent = text;
   $("fmsg").className = "note" + (bad ? " bad" : "");
@@ -1206,8 +1214,55 @@ $("pause").addEventListener("click", function(){
   if (!paused) poll();
 });
 
+// The reverse of serialize().
+function parsePoints(text){
+  return text ? text.split("\n").map(function(l){
+    var f = l.split(",");
+    return { t: Number(f[0]), v: Number(f[1]) / 100 };
+  }) : [];
+}
+
+// Whether the recorded targets follow these points. Two deviating samples are
+// allowed, for a vertical step in the profile.
+function matchesTargets(pts){
+  var k = 1, bad = 0;
+  if (pts.length < 2) return false;
+  for (var i = 0; i < data.t.length; i++){
+    var t = data.t[i];
+    // Before the first point the target starts at the oven's temperature.
+    if (data.s[i] === null || t < pts[0].t) continue;
+    while (k < pts.length - 1 && t > pts[k].t) k++;
+    var a = pts[k - 1], b = pts[k];
+    var v = b.t > a.t ? a.v + (b.v - a.v) * Math.min(1, (t - a.t) / (b.t - a.t)) : b.v;
+    if (Math.abs(v - data.s[i]) > 0.2 && ++bad > 2) return false;
+  }
+  return true;
+}
+
+// The charted run's profile as "#" lines for the top of the log. The table may
+// have been edited since the run, and another browser may have started it, so a
+// profile is written only if the recorded targets agree with it.
+function profileLines(){
+  if (!data.s.some(function(v){ return v !== null; })) return ["# no profile run"];
+  var saved = { name: activeName(), points: parsePoints(savedText) };
+  var run = [startedRun, saved].filter(function(r){
+    return r && matchesTargets(r.points);
+  })[0];
+  if (!run) return ["# profile unknown: changed since the run"];
+  return ["# profile: " + run.name, "# time_s,temp_C"].concat(
+    run.points.map(function(p){ return "# " + p.t + "," + p.v; }));
+}
+
+// Local time as yyMMdd_hhmmss, for file names that sort by time.
+function fileStamp(){
+  var d = new Date();
+  function two(n){ return (n < 10 ? "0" : "") + n; }
+  return two(d.getFullYear() % 100) + two(d.getMonth() + 1) + two(d.getDate()) + "_" +
+         two(d.getHours()) + two(d.getMinutes()) + two(d.getSeconds());
+}
+
 $("csv").addEventListener("click", function(){
-  var lines = ["time_s,T1_C,T2_C,target_C,power_pct"];
+  var lines = profileLines().concat("time_s,T1_C,T2_C,target_C,power_pct");
   for (var i = 0; i < data.t.length; i++){
     lines.push(data.t[i].toFixed(3) + "," +
                (data.a[i] === null ? "" : data.a[i].toFixed(2)) + "," +
@@ -1218,7 +1273,7 @@ $("csv").addEventListener("click", function(){
   var blob = new Blob([lines.join("\n")], { type: "text/csv" });
   var a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = "reflow_log.csv";
+  a.download = "reflow_log_" + fileStamp() + ".csv";
   a.click();
   URL.revokeObjectURL(a.href);
 });

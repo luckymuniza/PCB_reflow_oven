@@ -44,6 +44,11 @@
 #define FAN_MODBUS_BAUD     9600    /* P101 = 3 */
 #define FAN_FREQ_MAX        5000    /* register value for 100 % speed, in
                                        0.01 Hz: 5000 = 50.00 Hz */
+/* Speed variation, a choice on the page: the fan swings by +-FAN_VARY_PCT
+ * around the set speed, with a new value every FAN_VARY_MS. The inverter's
+ * ramps (P09, P10) must be fast enough to follow. */
+#define FAN_VARY_PCT        10
+#define FAN_VARY_MS         3000
 
 /* ---- Heater control ----
  * The model and gains come from tests of the oven with the added heating

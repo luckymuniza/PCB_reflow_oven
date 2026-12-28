@@ -185,6 +185,13 @@ oven, a fault, or a restart of the ESP does not change it. The last speed the
 inverter accepted is kept in flash and filled into the box when the page opens;
 the fan still starts only with *Start fan*.
 
+With *vary fan speed* ticked when *Start fan* is pressed, the speed swings by ±10 %
+around the set value, for example 40 % ↔ 60 %, with a new value every 3 s
+(`FAN_VARY_PCT`, `FAN_VARY_MS`). To end it, untick the box and press *Start fan*
+again, or stop the fan. The inverter's ramps P09 and P10 must be at most about
+10 s. Each change writes P102, which the inverter keeps only in RAM (checked by switching
+it off and on), so this does not wear its flash.
+
 **Profile semantics.** Time 0 is the moment you press Start. Between points
 the target is a straight line; after the last point the heater turns off. A
 profile that does not start at 0 s ramps from the oven's temperature at
@@ -421,7 +428,10 @@ its noise.
 - **Theme** (top right) switches between auto, light and dark; auto follows the
   system. Each browser remembers its own choice.
 - **Pause** stops polling; **Download CSV** exports the session as
-  `time_s, T1_C, T2_C, target_C, power_pct`.
+  `time_s, T1_C, T2_C, target_C, power_pct`. The file starts with the run's
+  profile (name and points) in lines beginning with `#`. If the profile was changed
+  since the run and its points are no longer known, a `#` line says so. The file is
+  named after the PC's time at the download, `reflow_log_yyMMdd_hhmmss.csv`.
 
 The page is self-contained — no CDN, no external fonts — because the ESP32
 cannot proxy outside requests. It is served from flash via `EMBED_FILES`, so
@@ -457,7 +467,7 @@ GET /api/samples?since=<cursor>
          {"cj": null, "open": 0, "ovuv": 0, "error": "no response"}],
   "ctl": {"state": "running", "power": 412, "run_s": 95, "duration_s": 300,
           "session_start_ms": 1105210},
-  "fan": {"state": "running", "speed": 60, "saved": 60, "fault": 0, "busy": false},
+  "fan": {"state": "running", "speed": 60, "vary": 10, "saved": 60, "fault": 0, "busy": false},
   "samples": [[1200345, 15125, 14950, 15000, 412], [1201345, 15150, null, 15030, 405]],
   "next": 1240
 }
@@ -471,6 +481,7 @@ formatting out of the firmware entirely.
 `tc` is the latest state of the two converters: cold junction in centi-degrees
 (or `null`) and the fault flags. It has no history.
 
+`fan.vary` is the swing in % around `speed`, 0 for a steady fan.
 `fan.state` is `stopped`, `running` or `offline`, `fault` the inverter's fault
 number (0 = none), `speed` the last speed it accepted since the ESP started, `saved` the one kept in
 flash (absent if there is none).
@@ -487,7 +498,7 @@ kept, and `first` tells it where it actually resumed. At most 600 samples are
 returned per request; a client further behind issues another request.
 
 ```
-POST /api/fan?cmd=start&speed=<0..100>
+POST /api/fan?cmd=start&speed=<0..100>[&vary=1]
 POST /api/fan?cmd=stop
 GET  /api/profile           active profile, list of all profiles, and the limits
 POST /api/profile?id=N      save points; body: one "t_s,temp_cc" line per point

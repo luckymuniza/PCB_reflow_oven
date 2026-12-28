@@ -3,6 +3,79 @@
 Date: 2026-12-24
 Status: new profile proposed, **not tested yet**
 
+## Update 2026-12-28: current state (replaces the profiles and targets below)
+
+- **Paste:** TermoPasty Easy Print Sn62Pb36Ag2, 40 g, fine powder 15-25 µm, flux REL0.
+  Datasheet: heating < 3 °C/s, soak 60-90 s typical, peak 210-220 °C, 30-60 s above
+  melting (max 90 s), cooling max 6 °C/s. Store at 3-7 °C, max 6 months.
+- **The 14 °C offset was air against PCB**, not a sensor error. It is not constant: the PCB
+  was 5 °C colder than the air at 60 s and 22 °C hotter at 185 s (one run). So TC1 goes
+  on the PCB and no offset is used.
+- **Setup:** lower floor, TC1 pressed on the top of the PCB, fan 50 %. An uncovered ball
+  read about 4 °C lower than one under Kapton. If the ball slips off the PCB, the
+  controller overheats the board; no safety trip catches this.
+- **Soak:** 150-180 °C for 60 s left many unfused balls. No soak was almost OK, 20 s at
+  140-150 °C was OK.
+
+Next profile (**not tested yet**), start cooling right after the hold:
+
+```
+0    30
+10   30
+90   140
+110  150
+145  210
+155  210
+```
+
+If a few balls remain, change only the peak to 215. If large parts heat unevenly, soak
+40-60 s, but not above 150 °C.
+
+### Fan: steady against varying speed (2026-12-28)
+
+Opposite corners of the PCB, one run each, 40-185 s, same profile:
+
+| | steady 50 % | 50 ± 10 % |
+|---|---|---|
+| T2 - T1, mean | 2.2 °C | 1.7 °C |
+| T2 - T1, largest | 3.2 °C | 2.9 °C |
+
+The gain is too small to be sure of: the steady run started at 23 °C, the other at 42 °C.
+The controller follows the profile equally well in both.
+
+## Update 2026-12-27: check the 14 °C offset first
+
+The offset below was measured on 2026-12-24, before the new board (MAX31856) ran.
+The new board's temperatures agree with a DMM probe, so the offset may be gone. If
+it was the difference between the probe and the PCB, it still applies.
+
+1. Fix the TC1 tip to a scrap PCB with Kapton, with a small dot of paste next to it.
+2. Run a profile and note the displayed temperature when the paste melts.
+3. Melts at about 179 °C: the display is right, use the profile here. Melts at about
+   165 °C: the offset is still there, use "New, to test" below.
+
+Same profile without the offset (**not tested yet**):
+
+```
+0    30
+10   30
+80   124
+150  154
+190  214
+200  214
+230  154
+290  64
+```
+
+- Keep the fan at 60 % (the controller gains were confirmed there) and change one
+  thing at a time. Download the CSV after every run.
+- With TC1 on the PCB the controller follows the board, which heats more slowly than
+  the air: do the first run without good parts.
+- `FW/data/test2.csv` (2026-12-26, peak 215 °C) followed its profile within about 4 °C
+  after the first 35 s.
+- Open: is the new solder another paste? Alloy or datasheet needed for peak and time
+  above melting.
+
 ## Problem
 
 - After reflow, the solder surface is covered with loose paste balls (looks like weld slag). They can be removed freely.

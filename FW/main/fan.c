@@ -5,8 +5,9 @@
  * only ever makes this task wait, never the web server or the control loop.
  *
  * Register 40000 + n is parameter Pn; the number is the address on the wire
- * (40000 = 9C40h). The task writes only when a command is given, never
- * cyclically: these are parameters, which the inverter may keep in flash.
+ * (40000 = 9C40h). The inverter keeps a written P102 in RAM only (checked by
+ * switching it off and on), so the speed variation may write it every
+ * FAN_VARY_MS. Other parameters are not checked: do not write them cyclically.
  *
  * On the inverter P00 must be 5 (frequency from RS485) and P01 must be 2
  * (start/stop from RS485), or it answers but ignores the commands. */
@@ -55,6 +56,7 @@ static SemaphoreHandle_t s_lock;    /* guards the variables below */
 static fan_status_t      s_status = { .saved_pct = -1 };
 static cmd_t             s_cmd;     /* newest command not yet taken */
 static uint8_t           s_cmd_pct;
+static bool              s_cmd_vary;
 static TaskHandle_t      s_task;
 
 /* ---- Modbus RTU ------------------------------------------------------- */
@@ -208,12 +210,52 @@ static void log_settings(void)
     }
 }
 
-static const char *run_command(cmd_t cmd, uint8_t pct)
+static const char *error_text(esp_err_t err)
+{
+    return err == ESP_ERR_TIMEOUT       ? "inverter does not answer"
+         : err == ESP_ERR_NOT_SUPPORTED ? "inverter refused the command"
+                                        : "bad reply from the inverter";
+}
+
+static esp_err_t write_speed(int pct)
+{
+    pct = pct < 0 ? 0 : pct > 100 ? 100 : pct;
+    return write_reg(REG_FREQ_SET, (uint16_t)((pct * FAN_FREQ_MAX + 50) / 100));
+}
+
+/* The speed variation. Used by the fan task only. */
+static int        s_swing;          /* offset in % now set, 0 = no variation */
+static TickType_t s_swing_since;
+
+static void set_swing(int swing)
+{
+    s_swing = swing;
+    s_swing_since = xTaskGetTickCount();
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_status.vary = swing != 0;
+    xSemaphoreGive(s_lock);
+}
+
+/* Go to the other end of the swing. A failure ends the variation. */
+static const char *swing_over(void)
+{
+    esp_err_t err = write_speed(s_status.speed_pct - s_swing);
+    set_swing(err == ESP_OK ? -s_swing : 0);
+    if (err == ESP_OK) {
+        return NULL;
+    }
+    ESP_LOGW(TAG, "speed variation ended: %s", esp_err_to_name(err));
+    return error_text(err);
+}
+
+static const char *run_command(cmd_t cmd, uint8_t pct, bool vary)
 {
     esp_err_t err = ESP_OK;
+    int swing = (cmd == CMD_START && vary) ? FAN_VARY_PCT : 0;
+    set_swing(0);
     if (cmd == CMD_START) {
         /* Speed first, so the fan never starts at an old one. */
-        err = write_reg(REG_FREQ_SET, (uint16_t)((pct * FAN_FREQ_MAX + 50) / 100));
+        err = write_speed(pct + swing);
         if (err == ESP_OK) {
             xSemaphoreTake(s_lock, portMAX_DELAY);
             s_status.speed_pct = pct;
@@ -225,7 +267,8 @@ static const char *run_command(cmd_t cmd, uint8_t pct)
     }
     if (err == ESP_OK) {
         if (cmd == CMD_START) {
-            ESP_LOGI(TAG, "start, %u %%", pct);
+            ESP_LOGI(TAG, "start, %u %% +-%d", pct, swing);
+            set_swing(swing);
             save_speed(pct);
         } else {
             ESP_LOGI(TAG, "stop");
@@ -233,9 +276,18 @@ static const char *run_command(cmd_t cmd, uint8_t pct)
         return NULL;
     }
     ESP_LOGW(TAG, "command failed: %s", esp_err_to_name(err));
-    return err == ESP_ERR_TIMEOUT       ? "inverter does not answer"
-         : err == ESP_ERR_NOT_SUPPORTED ? "inverter refused the command"
-                                        : "bad reply from the inverter";
+    return error_text(err);
+}
+
+/* Ticks until the next change of speed; more than POLL_MS if there is none. */
+static TickType_t swing_wait(void)
+{
+    TickType_t passed = xTaskGetTickCount() - s_swing_since;
+    if (s_swing == 0 || s_status.state != FAN_RUNNING) {
+        return portMAX_DELAY;
+    }
+    return passed >= pdMS_TO_TICKS(FAN_VARY_MS) ? 0
+         : pdMS_TO_TICKS(FAN_VARY_MS) - passed;
 }
 
 static void fan_task(void *arg)
@@ -245,10 +297,16 @@ static void fan_task(void *arg)
         xSemaphoreTake(s_lock, portMAX_DELAY);
         cmd_t   cmd = s_cmd;
         uint8_t pct = s_cmd_pct;
+        bool    vary = s_cmd_vary;
         s_cmd = CMD_NONE;
         xSemaphoreGive(s_lock);
 
-        const char *error = (cmd != CMD_NONE) ? run_command(cmd, pct) : NULL;
+        const char *error = NULL;
+        if (cmd != CMD_NONE) {
+            error = run_command(cmd, pct, vary);
+        } else if (swing_wait() == 0) {
+            error = swing_over();
+        }
 
         uint16_t state = 0, fault = 0;
         bool ok = read_reg(REG_STATE, &state) == ESP_OK &&
@@ -264,14 +322,19 @@ static void fan_task(void *arg)
         s_status.state = !ok ? FAN_OFFLINE
                        : (state & 0x0F) > 1 ? FAN_RUNNING : FAN_STOPPED;
         s_status.fault = ok ? fault : 0;
-        if (cmd != CMD_NONE) {
+        if (cmd != CMD_NONE || error != NULL) {
             s_status.error = error;
         }
         s_status.busy = (s_cmd != CMD_NONE);    /* a newer one came meanwhile */
         xSemaphoreGive(s_lock);
 
-        /* Until the next poll, or at once when a command is posted. */
-        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(POLL_MS));
+        /* Until the next poll or change of speed, or at once when a command is
+         * posted. */
+        TickType_t wait = swing_wait();
+        if (wait > pdMS_TO_TICKS(POLL_MS)) {
+            wait = pdMS_TO_TICKS(POLL_MS);
+        }
+        ulTaskNotifyTake(pdTRUE, wait);
     }
 }
 
@@ -317,7 +380,7 @@ esp_err_t fan_init(void)
 }
 
 /* A newer command replaces one that has not been sent yet. */
-static void post(cmd_t cmd, uint8_t pct)
+static void post(cmd_t cmd, uint8_t pct, bool vary)
 {
     if (s_task == NULL) {
         return;             /* fan_init() failed; the page shows "offline" */
@@ -325,20 +388,21 @@ static void post(cmd_t cmd, uint8_t pct)
     xSemaphoreTake(s_lock, portMAX_DELAY);
     s_cmd = cmd;
     s_cmd_pct = pct;
+    s_cmd_vary = vary;
     s_status.busy = true;
     s_status.error = NULL;
     xSemaphoreGive(s_lock);
     xTaskNotifyGive(s_task);
 }
 
-void fan_start(uint8_t speed_pct)
+void fan_start(uint8_t speed_pct, bool vary)
 {
-    post(CMD_START, speed_pct > 100 ? 100 : speed_pct);
+    post(CMD_START, speed_pct > 100 ? 100 : speed_pct, vary);
 }
 
 void fan_stop(void)
 {
-    post(CMD_STOP, 0);
+    post(CMD_STOP, 0, false);
 }
 
 void fan_status(fan_status_t *out)

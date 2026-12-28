@@ -132,8 +132,9 @@ address (40000 = 9C40h). P102 = speed, P103 bit 0 = run, 40180 = state,
 
 - All traffic is in one task below the HTTP server; `fan_start()`/`fan_stop()`
   only queue, and the outcome comes in the `fan` object of `/api/samples`.
-- Write registers only on a command, never cyclically: they are parameters the
-  inverter may keep in flash.
+- A written P102 stays in the inverter's RAM only (checked by a power cycle,
+  2026-12-28), so the speed variation (`vary=1`) may write it every `FAN_VARY_MS`.
+  Other registers are not checked: write them only on a command, never cyclically.
 - The last accepted speed is saved to NVS (`fan_pct`, namespace `reflow`) only to
   prefill the page's box. Nothing starts the fan by itself; `fan_init()` must
   come after NVS is up.

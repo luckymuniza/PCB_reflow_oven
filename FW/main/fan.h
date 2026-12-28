@@ -19,6 +19,7 @@ typedef struct {
     uint16_t    fault;      /* its fault number (manual, chapter 5), 0 = none */
     uint8_t     speed_pct;  /* last speed the inverter accepted since boot */
     int8_t      saved_pct;  /* the same, kept in flash; -1 = none yet */
+    bool        vary;       /* the speed swings around speed_pct */
     bool        busy;       /* a command is waiting or being sent */
     const char *error;      /* why the last command failed, NULL = it did not */
 } fan_status_t;
@@ -28,8 +29,9 @@ typedef struct {
 esp_err_t fan_init(void);
 
 /* Commands, callable from any task. They return at once; the outcome shows up
- * in fan_status(). fan_start() while running changes the speed. */
-void fan_start(uint8_t speed_pct);
+ * in fan_status(). fan_start() while running changes the speed. With vary the
+ * speed swings by +-FAN_VARY_PCT around speed_pct until the next command. */
+void fan_start(uint8_t speed_pct, bool vary);
 void fan_stop(void);
 
 void fan_status(fan_status_t *out);

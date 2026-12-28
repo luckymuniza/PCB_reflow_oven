@@ -6,7 +6,7 @@
  *   POST /api/profile?id=N  save the points of profile N to flash
  *   POST /api/profiles?cmd= select&id=N | new | rename&id=N | delete&id=N
  *   POST /api/control?cmd=  start&id=N | stop | manual&power=N
- *   POST /api/fan?cmd=      start&speed=N | stop
+ *   POST /api/fan?cmd=      start&speed=N[&vary=1] | stop
  *
  * esp_http_server runs all handlers in its one server task, one request at
  * a time. Handlers talk to the rest of the firmware only through
@@ -113,7 +113,8 @@ static esp_err_t index_get(httpd_req_t *req)
  *          {"cj":null,"open":0,"ovuv":0,"error":"no response"}],
  *    "ctl":{"state":"running","power":657,"run_s":95,"duration_s":300,
  *           "session_start_ms":120000},
- *    "fan":{"state":"running","speed":60,"saved":60,"fault":0,"busy":false},
+ *    "fan":{"state":"running","speed":60,"vary":10,"saved":60,"fault":0,
+ *           "busy":false},
  *    "samples":[[214000,14825,14600,15000,657],
  *               [215000,14900,null,15050,640]],
  *    "next":5000}
@@ -197,8 +198,9 @@ static esp_err_t samples_get(httpd_req_t *req)
     };
     fan_status_t fs;
     fan_status(&fs);
-    emit(&e, ",\"fan\":{\"state\":\"%s\",\"speed\":%u,\"fault\":%u,\"busy\":%s",
-         fan_names[fs.state], (unsigned)fs.speed_pct, (unsigned)fs.fault,
+    emit(&e, ",\"fan\":{\"state\":\"%s\",\"speed\":%u,\"vary\":%d,\"fault\":%u,\"busy\":%s",
+         fan_names[fs.state], (unsigned)fs.speed_pct,
+         fs.vary ? FAN_VARY_PCT : 0, (unsigned)fs.fault,
          fs.busy ? "true" : "false");
     if (fs.saved_pct >= 0) {
         emit(&e, ",\"saved\":%d", fs.saved_pct);
@@ -557,7 +559,7 @@ static esp_err_t control_post(httpd_req_t *req)
     return httpd_resp_sendstr(req, "ok");
 }
 
-/* POST /api/fan?cmd=start&speed=<0..100 %> | stop
+/* POST /api/fan?cmd=start&speed=<0..100 %>[&vary=1] | stop
  * Only queues the command, as the inverter may take a while or not answer at
  * all. The outcome comes with the next /api/samples responses. */
 static esp_err_t fan_post(httpd_req_t *req)
@@ -565,9 +567,11 @@ static esp_err_t fan_post(httpd_req_t *req)
     char query[64] = "";
     char cmd[16]   = "";
     char val[16]   = "";
+    char vary[4]   = "";
     if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK) {
         httpd_query_key_value(query, "cmd", cmd, sizeof(cmd));
         httpd_query_key_value(query, "speed", val, sizeof(val));
+        httpd_query_key_value(query, "vary", vary, sizeof(vary));
     }
 
     if (strcmp(cmd, "start") == 0) {
@@ -577,7 +581,7 @@ static esp_err_t fan_post(httpd_req_t *req)
             httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "speed must be 0..100");
             return ESP_FAIL;
         }
-        fan_start((uint8_t)pct);
+        fan_start((uint8_t)pct, strcmp(vary, "1") == 0);
     } else if (strcmp(cmd, "stop") == 0) {
         fan_stop();
     } else {
