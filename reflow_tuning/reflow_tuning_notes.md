@@ -17,19 +17,35 @@ Status: new profile proposed, **not tested yet**
 - **Soak:** 150-180 °C for 60 s left many unfused balls. No soak was almost OK, 20 s at
   140-150 °C was OK.
 
-Next profile (**not tested yet**), start cooling right after the hold:
+### Paste tests with the short soak and without soak (2026-12-28)
 
-```
-0    30
-10   30
-90   140
-110  150
-145  210
-155  210
-```
+Stencil 0.12 mm, parts 0603 to 2.54 mm pitch, finest pitch 0.65 mm. TC1 on a flat area, TC2
+near the through holes. Logs in `FW/data/`: `reflow_log_261228_172404.csv` (soak),
+`reflow_log_261228_175432.csv` (no soak).
 
-If a few balls remain, change only the peak to 215. If large parts heat unevenly, soak
-40-60 s, but not above 150 °C.
+| | 20 s soak | no soak |
+|---|---|---|
+| Profile | 0/30 10/30 90/140 110/150 145/210 155/210 165/170 | 0/30 10/30 120/210 130/210 140/170 |
+| TC1 from 140 to 179 °C | 37 s | 24 s |
+| Peak TC1 / TC2 | 210.5 / 217.6 °C | 210.9 / 218.8 °C |
+| Above 179 °C, TC1 / TC2 | 40 / 46 s | 43 / 64 s |
+| Result | far fewer balls than with the long soak | not much better; larger parts better |
+
+In the no-soak run, pads with added flux were almost free of balls.
+
+**Conclusion:** the profile is no longer the main cause. The flux of this paste is not enough for
+the oxide on the fine powder, worst on small deposits. Keep the no-soak profile and do not
+raise the peak: TC2 is already near 220 °C.
+
+Next:
+
+- [ ] Fresh paste with 25-45 µm powder (6 g syringe, AGT-023), same stencil and profile, no
+  extra flux. Clean: the 40 g cartridge is oxidised or its powder too fine for air.
+- [ ] If balls remain on small pads: 0.15 mm stencil (datasheet value above 0.5 mm pitch),
+  then nitrogen or argon.
+- Until then: a thin film of no-clean gel flux on the small pads.
+- Check that TC1 stays on the PCB: after the no-soak peak it fell up to 47 °C below TC2, from
+  the door's cold air or from lost contact.
 
 ### Fan: steady against varying speed (2026-12-28)
 
