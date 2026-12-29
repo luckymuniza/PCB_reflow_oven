@@ -3,6 +3,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "ctrl_params.h"
+
 /* Oven controller. Runs the saved profile against TC1, or holds a fixed
  * manual power, and applies the safety cutoffs in both. All work happens in
  * controller_tick(), called once per sample by the sampling loop; the HTTP
@@ -28,7 +30,13 @@ typedef struct {
     uint32_t     duration_s;    /* time of the last profile point */
 } ctrl_status_t;
 
+/* Starts with the default parameters. */
 void controller_init(void);
+
+/* Model and PI parameters. Refused during a profile run (returns the reason),
+ * so that one run is never controlled by two sets. */
+const char *controller_set_params(const ctrl_params_t *p);
+void        controller_get_params(ctrl_params_t *out);
 
 /* Feed one TC1 reading; computes and applies the heater power, and reports
  * the resulting status for logging. now_ms is device time (esp_timer). */

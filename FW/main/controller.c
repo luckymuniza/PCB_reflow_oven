@@ -79,6 +79,17 @@ static bool     s_sp_falling;   /* profile is in a cooling segment */
 static float    s_integ;        /* PI integral term, as a power fraction */
 static uint32_t s_prev_ms;      /* time of the previous run_step, for dt */
 
+/* Parameters as set (thousandths, see ctrl_params.h), and converted to the
+ * units the math uses. Changed only by controller_set_params(). */
+static ctrl_params_t s_params;
+static float    s_gain;         /* C/s at 100 % power */
+static float    s_loss1;        /* 1/s */
+static float    s_loss2;        /* 1/(C s) */
+static float    s_ambient;      /* C */
+static uint32_t s_lead_ms;      /* feed-forward look-ahead */
+static float    s_kp;           /* power fraction per C of error */
+static float    s_ti;           /* integral time, s */
+
 /* Safety bookkeeping.
  *
  * No-rise check: s_hi_* remember when power first went >= 95 % and what TC1
@@ -138,12 +149,12 @@ static int32_t sp_at(uint32_t run_ms)
  * u_ff  feed-forward: what the oven model says is needed to follow the
  *       profile. Does most of the work, so the PI part only corrects for
  *       model error (door opened, different load, ...).
- * Kp*err  proportional: react to the current error. With CTRL_KP = 0.025,
+ * Kp*err  proportional: react to the current error. With Kp = 0.025,
  *       being 10 C below target adds 25 % power.
  * integ  integral: slowly accumulates a persistent error, so a steady
  *       offset the model gets wrong is eventually removed.
  *
- * Feed-forward worked example (default MODEL_* values): heading for 150 C
+ * Feed-forward worked example (default parameters): heading for 150 C
  * and rising 0.5 C/s,
  *   d    = 150 - 20                          = 130 C above ambient
  *   loss = 0.0021*130 + 0.0000064*130^2      = 0.27 + 0.11 = 0.38 C/s
@@ -158,18 +169,18 @@ static float run_step(uint32_t now, int32_t t1_cc, bool t1_valid)
     }
 
     /* Feed-forward: the power the model needs to follow the profile's slope
-     * over the next MODEL_LEAD_S, at the temperature it is heading for.
+     * over the look-ahead time, at the temperature it is heading for.
      * Looking ahead compensates for the elements' lag. */
-    int32_t sp_lead = sp_at(s_run_ms + MODEL_LEAD_S * 1000u);
+    int32_t sp_lead = sp_at(s_run_ms + s_lead_ms);
     /* Average profile slope over the look-ahead, in C/s (/100: cc -> C). */
-    float slope = (float)(sp_lead - s_sp_cc) / 100.0f / MODEL_LEAD_S;
+    float slope = (float)(sp_lead - s_sp_cc) / 100.0f / ((float)s_lead_ms / 1000.0f);
     /* Heat loss depends on how far above room temperature the oven is. */
-    float d = (float)sp_lead / 100.0f - MODEL_AMBIENT_C;
+    float d = (float)sp_lead / 100.0f - s_ambient;
     if (d < 0.0f) {
         d = 0.0f;
     }
-    float loss = MODEL_LOSS_K1 * d + MODEL_LOSS_K2 * d * d;
-    float u_ff = (slope + loss) / MODEL_HEAT_GAIN;
+    float loss = s_loss1 * d + s_loss2 * d * d;
+    float u_ff = (slope + loss) / s_gain;
 
     /* A cooling segment steeper than the model's natural cooling gives a
      * negative feed-forward. The heater cannot cool, and left negative it
@@ -192,7 +203,7 @@ static float run_step(uint32_t now, int32_t t1_cc, bool t1_valid)
     float dt  = (float)(now - s_prev_ms) / 1000.0f;
     s_prev_ms = now;
 
-    float u = u_ff + CTRL_KP * err + s_integ;
+    float u = u_ff + s_kp * err + s_integ;
 
     /* Conditional integration: no winding up while the output is already
      * saturated in the direction the error pushes.
@@ -203,9 +214,9 @@ static float run_step(uint32_t now, int32_t t1_cc, bool t1_valid)
      * overshoots the peak - exactly the wrong place for a reflow profile.
      *
      * Integration rate: a constant error of 5 C adds Kp*5 = 12.5 % power every
-     * CTRL_TI_S (80 s). */
+     * Ti (80 s by default). */
     if (!((u >= 1.0f && err > 0.0f) || (u <= 0.0f && err < 0.0f))) {
-        s_integ += CTRL_KP * err * dt / CTRL_TI_S;
+        s_integ += s_kp * err * dt / s_ti;
     }
 
     /* The heater can only deliver 0..100 %, whatever the math asks for. */
@@ -306,7 +317,37 @@ void controller_init(void)
 {
     s_lock = xSemaphoreCreateMutex();
     configASSERT(s_lock != NULL);
+    ctrl_params_t p;
+    ctrl_params_defaults(&p);
+    controller_set_params(&p);
     heater_set(0);
+}
+
+const char *controller_set_params(const ctrl_params_t *p)
+{
+    const char *refused = NULL;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (s_state == CTRL_RUNNING) {
+        refused = "a profile is running, the settings can be changed after it";
+    } else {
+        s_params  = *p;
+        s_gain    = (float)p->v[CP_GAIN] / 1e3f;
+        s_loss1   = (float)p->v[CP_LOSS1] / 1e6f;
+        s_loss2   = (float)p->v[CP_LOSS2] / 1e9f;
+        s_ambient = (float)p->v[CP_AMBIENT] / 1e3f;
+        s_lead_ms = (uint32_t)p->v[CP_LEAD];
+        s_kp      = (float)p->v[CP_KP] / 1e5f;      /* % -> fraction */
+        s_ti      = (float)p->v[CP_TI] / 1e3f;
+    }
+    xSemaphoreGive(s_lock);
+    return refused;
+}
+
+void controller_get_params(ctrl_params_t *out)
+{
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    *out = s_params;
+    xSemaphoreGive(s_lock);
 }
 
 /* The heart of the controller, called once a second from main.c:

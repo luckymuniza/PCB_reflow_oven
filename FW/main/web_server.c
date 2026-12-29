@@ -6,6 +6,8 @@
  *   POST /api/profile?id=N  save the points of profile N to flash
  *   POST /api/profiles?cmd= select&id=N | new | rename&id=N | delete&id=N
  *   POST /api/control?cmd=  start&id=N | stop | manual&power=N
+ *   GET  /api/settings      controller parameters with defaults and limits
+ *   POST /api/settings      change and save them
  *   POST /api/fan?cmd=      start&speed=N[&vary=1] | stop
  *
  * esp_http_server runs all handlers in its one server task, one request at
@@ -294,7 +296,7 @@ static void emit_json_str(emitter_t *e, const char *s)
  * limits the firmware enforces, so the page validates against the same
  * numbers. Temperatures are centi-degrees, as in /api/samples.
  *
- *   {"max_points":32, ..., "max_profiles":10, "name_max":31, "active":0,
+ *   {"max_points":32, ..., "max_profiles":20, "name_max":31, "active":0,
  *    "profiles":[{"id":0,"name":"Profile 1"}], "points":[[0,2500],[90,15000]]}
  */
 static esp_err_t send_profiles(httpd_req_t *req)
@@ -592,6 +594,87 @@ static esp_err_t fan_post(httpd_req_t *req)
     return httpd_resp_sendstr(req, "ok");
 }
 
+/* The answer to both /api/settings requests. Integers in thousandths of the
+ * unit in ctrl_params.h: {"params":[{"key":"gain","value":4100,"def":4100,
+ * "min":100,"max":20000}, ...]} */
+static esp_err_t settings_get(httpd_req_t *req)
+{
+    ctrl_params_t p;
+    controller_get_params(&p);
+
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    emitter_t e = { .req = req, .len = 0, .err = ESP_OK };
+    emit(&e, "{\"params\":[");
+    for (int i = 0; i < CP_COUNT; i++) {
+        const ctrl_param_info_t *inf = &ctrl_param_info[i];
+        emit(&e, "%s{\"key\":\"%s\",\"value\":%" PRId32 ",\"def\":%" PRId32
+                 ",\"min\":%" PRId32 ",\"max\":%" PRId32 "}",
+             (i ? "," : ""), inf->key, p.v[i], inf->def, inf->min, inf->max);
+    }
+    emit(&e, "]}");
+    emit_flush(&e);
+    return (e.err != ESP_OK) ? e.err : httpd_resp_send_chunk(req, NULL, 0);
+}
+
+/* "key=value" lines. Parameters that are not named keep their value. */
+static bool parse_settings(char *body, ctrl_params_t *p)
+{
+    char *save = NULL;
+    for (char *line = strtok_r(body, "\r\n", &save); line != NULL;
+         line = strtok_r(NULL, "\r\n", &save)) {
+        char *val = strchr(line, '=');
+        if (val == NULL) {
+            return false;
+        }
+        *val++ = '\0';
+        char *end;
+        long v = strtol(val, &end, 10);
+        int i = 0;
+        while (i < CP_COUNT && strcmp(ctrl_param_info[i].key, line) != 0) {
+            i++;
+        }
+        if (i == CP_COUNT || end == val || *end != '\0' ||
+            v < ctrl_param_info[i].min || v > ctrl_param_info[i].max) {
+            return false;
+        }
+        p->v[i] = (int32_t)v;
+    }
+    return true;
+}
+
+/* POST /api/settings. Nothing changes unless every line is valid. */
+static esp_err_t settings_post(httpd_req_t *req)
+{
+    char body[256];
+    if (recv_body(req, body, sizeof(body)) != ESP_OK) {
+        return ESP_FAIL;
+    }
+    ctrl_params_t old, p;
+    controller_get_params(&old);
+    p = old;
+    if (!parse_settings(body, &p)) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
+                            "bad settings: format, name or range");
+        return ESP_FAIL;
+    }
+    const char *refused = controller_set_params(&p);
+    if (refused != NULL) {
+        return send_refused(req, refused);
+    }
+    esp_err_t err = ctrl_params_save(&p);
+    if (err != ESP_OK) {
+        /* No run can have started since: that needs this same task. */
+        controller_set_params(&old);
+        ESP_LOGE(TAG, "settings save: %s", esp_err_to_name(err));
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
+                            "cannot write the settings to flash");
+        return ESP_FAIL;
+    }
+    ESP_LOGI(TAG, "controller settings saved");
+    return settings_get(req);
+}
+
 esp_err_t web_server_start(const char *chip_name, uint32_t period_ms)
 {
     s_chip_name = chip_name;
@@ -600,6 +683,7 @@ esp_err_t web_server_start(const char *chip_name, uint32_t period_ms)
     httpd_config_t cfg  = HTTPD_DEFAULT_CONFIG();
     cfg.server_port     = HTTP_PORT;
     cfg.stack_size      = 8192;     /* JSON building plus profile buffers */
+    cfg.max_uri_handlers = 12;      /* 9 are registered below */
     cfg.lru_purge_enable = true;    /* drop the oldest idle socket if full */
 
     httpd_handle_t server = NULL;
@@ -637,6 +721,15 @@ esp_err_t web_server_start(const char *chip_name, uint32_t period_ms)
     ESP_ERROR_CHECK(httpd_register_uri_handler(server, &uri_profile_get));
     ESP_ERROR_CHECK(httpd_register_uri_handler(server, &uri_profile_post));
     ESP_ERROR_CHECK(httpd_register_uri_handler(server, &uri_profiles));
+
+    static const httpd_uri_t uri_settings_get = {
+        .uri = "/api/settings", .method = HTTP_GET, .handler = settings_get,
+    };
+    static const httpd_uri_t uri_settings_post = {
+        .uri = "/api/settings", .method = HTTP_POST, .handler = settings_post,
+    };
+    ESP_ERROR_CHECK(httpd_register_uri_handler(server, &uri_settings_get));
+    ESP_ERROR_CHECK(httpd_register_uri_handler(server, &uri_settings_post));
 
     ESP_LOGI(TAG, "listening on port %d", HTTP_PORT);
     return ESP_OK;

@@ -39,7 +39,8 @@ applyTheme();
   .wrap{max-width:1200px; margin:0 auto; padding:16px}
   header{display:flex; align-items:baseline; gap:12px; flex-wrap:wrap; margin-bottom:14px}
   h1{font-size:17px; font-weight:600; margin:0; letter-spacing:-.01em}
-  #theme{margin-left:auto; padding:4px 10px; font-size:12px}
+  #setbtn{margin-left:auto}
+  #setbtn,#theme{padding:4px 10px; font-size:12px}
   .meta{color:var(--muted); font-size:12px; display:flex; align-items:center; gap:6px}
   .dot{width:8px; height:8px; border-radius:50%; background:var(--bad); flex:none}
   .dot.live{background:var(--ok)}
@@ -112,6 +113,15 @@ applyTheme();
   .state.fault{color:var(--bad)}
   .banner{display:none; background:var(--bad); color:#fff; border-radius:10px;
           padding:10px 12px; margin-bottom:12px; font-weight:600}
+  dialog{color:var(--ink); background:var(--panel); border:1px solid var(--line);
+         border-radius:10px; padding:14px 16px; width:480px; max-width:calc(100vw - 24px)}
+  dialog::backdrop{background:rgba(0,0,0,.45)}
+  dialog h2{font-size:15px; font-weight:600; margin:0 0 4px}
+  dialog td{padding:3px 6px 3px 0}
+  dialog tr{cursor:default}
+  dialog td input{width:90px; border-color:var(--line)}
+  dialog td input.bad{border-color:var(--bad)}
+  dialog .unit{color:var(--muted); font-size:12px}
   footer{margin-top:10px; color:var(--muted); font-size:12px}
 </style>
 </head>
@@ -121,6 +131,7 @@ applyTheme();
     <h1>Reflow Oven Temperatures</h1>
     <div class="meta"><span class="dot" id="dot"></span><span id="status">connecting</span></div>
     <div class="meta" id="chip"></div>
+    <button id="setbtn" title="Controller parameters">Settings</button>
     <button id="theme" title="Switch between automatic, light and dark"></button>
   </header>
 
@@ -246,6 +257,21 @@ applyTheme();
   <footer id="foot"></footer>
 </div>
 
+<dialog id="setdlg" aria-labelledby="settitle">
+  <h2 id="settitle">Controller settings</h2>
+  <div class="note">For tuning after a change of the oven. Safety limits are fixed in the firmware.</div>
+  <table>
+    <thead><tr><th>parameter</th><th>value</th><th></th><th>default</th></tr></thead>
+    <tbody id="settab"></tbody>
+  </table>
+  <div class="note" id="setmsg"></div>
+  <div class="row">
+    <button id="setsave" class="accent">Save to ESP</button>
+    <button id="setdef">Fill in defaults</button>
+    <button id="setclose">Close</button>
+  </div>
+</dialog>
+
 <script>
 "use strict";
 
@@ -267,7 +293,7 @@ var inFlight = false;
 
 // Limits enforced by the firmware; replaced by /api/profile on load.
 var LIM = { tmin: -20, tmax: 500, maxPoints: 32, maxTime: 36000,
-            maxProfiles: 10, nameMax: 31 };   // nameMax in UTF-8 bytes
+            maxProfiles: 20, nameMax: 31 };   // nameMax in UTF-8 bytes
 
 var profiles = [];           // [{id, name}], all profiles stored on the ESP
 var activeId = null;         // id of the one in the table, null until loaded
@@ -1076,6 +1102,99 @@ $("fstart").addEventListener("click", startFan);
 $("fstop").addEventListener("click", function(){ command("cmd=stop", "/api/fan"); });
 $("fs").addEventListener("keydown", function(e){ if (e.key === "Enter") startFan(); });
 $("mp").addEventListener("keydown", function(e){ if (e.key === "Enter") setManual(); });
+
+/* ---- controller settings --------------------------------------------- */
+
+// Names, units and hints for the parameters of /api/settings, whose values are
+// integers in thousandths of these units.
+var SETTINGS = {
+  gain:    ["Heating rate at 100 % power", "°C/s", "Higher = the model gives less power"],
+  loss1:   ["Heat loss, linear", "×10⁻³ /s", "Higher = more power, mostly when hot"],
+  loss2:   ["Heat loss, quadratic", "×10⁻⁶ /(°C·s)", "Higher = more power near the peak"],
+  ambient: ["Room temperature", "°C", "Heat loss is counted from here"],
+  lead:    ["Look-ahead", "s", "Longer = less overshoot at the peak, or undershoot"],
+  kp:      ["Kp, power per °C of error", "%/°C", "Too high makes the heater oscillate"],
+  ti:      ["Ti, integral time", "s", "Shorter = faster correction, more overshoot"]
+};
+var setParams = [];          // [{key, value, def, min, max, el}]
+
+function setSetMsg(text, bad){
+  $("setmsg").textContent = text;
+  $("setmsg").className = "note" + (bad ? " bad" : "");
+}
+
+function setSetBusy(on){
+  $("setsave").disabled = $("setdef").disabled = on || !setParams.length;
+}
+
+function showSettings(j){
+  var tb = $("settab");
+  tb.innerHTML = "";
+  setParams = j.params;
+  setParams.forEach(function(p){
+    var info = SETTINGS[p.key] || [p.key, "", ""];
+    var tr = tb.insertRow();
+    tr.title = info[2] + " (" + p.min / 1000 + " to " + p.max / 1000 + ")";
+    tr.insertCell().textContent = info[0];
+    p.el = document.createElement("input");
+    p.el.type = "number";
+    p.el.step = "any";
+    p.el.value = p.value / 1000;
+    p.el.setAttribute("aria-label", info[0]);
+    p.el.addEventListener("input", function(){ p.el.classList.remove("bad"); setSetMsg("not saved yet"); });
+    tr.insertCell().appendChild(p.el);
+    var unit = tr.insertCell(), def = tr.insertCell();
+    unit.className = def.className = "unit";
+    unit.textContent = info[1];
+    def.textContent = p.def / 1000;
+  });
+}
+
+function settingsRequest(body, done){
+  setSetBusy(true);
+  var opt = (body === undefined) ? { cache: "no-store" }
+          : { method: "POST", headers: { "Content-Type": "text/plain" }, body: body };
+  fetch("/api/settings", opt).then(function(r){
+    if (!r.ok) return r.text().then(function(t){ throw new Error(t || "HTTP " + r.status); });
+    return r.json();
+  }).then(function(j){ showSettings(j); setSetMsg(done); })
+    .catch(function(e){ setSetMsg(e.message, true); })
+    .then(function(){ setSetBusy(false); });
+}
+
+function openSettings(){
+  setParams = [];
+  $("settab").innerHTML = "";
+  setSetMsg("loading from ESP…");
+  $("setdlg").showModal();
+  settingsRequest(undefined, "");
+}
+
+function saveSettings(){
+  var bad = null;
+  var lines = setParams.map(function(p){
+    var s = p.el.value.trim(), v = Math.round(Number(s) * 1000);
+    var ok = s !== "" && isFinite(v) && v >= p.min && v <= p.max;
+    p.el.classList.toggle("bad", !ok);
+    if (!ok && !bad) bad = p;
+    return p.key + "=" + v;
+  });
+  if (bad){
+    setSetMsg((SETTINGS[bad.key] || [bad.key])[0] + ": " + bad.min / 1000 +
+              " to " + bad.max / 1000, true);
+    return;
+  }
+  setSetMsg("saving to ESP…");
+  settingsRequest(lines.join("\n"), "saved, used from the next run");
+}
+
+$("setbtn").addEventListener("click", openSettings);
+$("setsave").addEventListener("click", saveSettings);
+$("setclose").addEventListener("click", function(){ $("setdlg").close(); });
+$("setdef").addEventListener("click", function(){
+  setParams.forEach(function(p){ p.el.value = p.def / 1000; p.el.classList.remove("bad"); });
+  setSetMsg("defaults filled in, not saved yet");
+});
 
 window.addEventListener("beforeunload", function(e){
   if (isDirty()){ e.preventDefault(); e.returnValue = ""; }

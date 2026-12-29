@@ -52,16 +52,23 @@ web_server -> fan task (Modbus RTU, UART1) -> inverter    (independent)
 ### Heater control and safety
 
 `controller.c` runs on TC1 only. Power = feed-forward from an oven model
-(`MODEL_*` in `app_config.h`, fitted to constant-power runs of the oven with
+(defaults `MODEL_*` in `app_config.h`, fitted to constant-power runs of the oven with
 the added heating elements, `FW/data/`: ~4 °C/s at full power, heat loss
 quadratic in temperature, ~6 s heater lag) evaluated
-`MODEL_LEAD_S` ahead on the profile, plus PI on the error with conditional
+the look-ahead time ahead on the profile, plus PI on the error with conditional
 integration. The feed-forward is clamped to 0..1: in a cooling segment it
 would otherwise go negative and cancel the PI, which left the heater off
 while the oven sat well below target with the door open (seen on hardware).
 A run uses a copy of the profile taken at Start; a profile not
 starting at 0 s gets an implicit first point at the oven's current
 temperature.
+
+The model and PI parameters are set in the page's Settings dialog
+(`GET`/`POST /api/settings`, `ctrl_params.c`) and kept in NVS (`ctl1`, namespace
+`reflow`); saved values win over `MODEL_*`, `CTRL_KP` and `CTRL_TI_S`, which are only
+the defaults. Integers in thousandths of the page's unit. Changing `ctrl_params_t`
+needs a new NVS key. `controller_set_params()` refuses during a run. The safety
+limits are deliberately not editable there.
 
 `heater.c` time-proportions in software: a 10 ms `esp_timer` (one 50 Hz
 half-cycle) steps through a 1 s window, giving 1 % steps the zero-cross SSR
@@ -218,8 +225,8 @@ a refusal is HTTP 409 with the reason as text.
 ### Reflow profile
 
 The page edits a list of `(time s, temperature)` points and stores them through `GET`/`POST /api/profile` into NVS (`profile_store.c`,
-namespace `reflow`). There are up to `PROFILE_MAX_COUNT` (10) named profiles,
-one blob per slot (`p0`..`p9`: 32-byte name, then the points; this layout is
+namespace `reflow`). There are up to `PROFILE_MAX_COUNT` (20) named profiles,
+one blob per slot (`p0`..`p19`: 32-byte name, then the points; this layout is
 the flash format). The slot number is the `id` in the API. One profile is
 always active and at least one always exists; `controller_start()` runs the
 active one, and the page sends the `id` it shows so that a start is refused if
@@ -249,8 +256,8 @@ external fonts — because the device has no outbound internet path.
 
 ## Configuration surface
 
-`FW/main/app_config.h` is the single place for tunables and for the first-time
-network settings (see the USB console above) — HTTP port, `SAMPLE_HISTORY` and so on.
+`FW/main/app_config.h` is the single place for tunables, the default controller
+parameters and the first-time network settings (both overridden by NVS, see above) — HTTP port, `SAMPLE_HISTORY` and so on.
 Prefer adding new tunables there over scattering defines. It holds the WiFi
 password and is ignored by git; keep `app_config.h.example` in step with it.
 
@@ -266,7 +273,8 @@ agree with a DMM probe (2026-12-26). The first profile
 run on it (`FW/data/test2.csv`, 215 °C peak) stayed within about 4 °C of the target
 from 35 s to the end of the peak hold, peak +0.7 °C, with unchanged gains. Modbus RS485 fan control
 works with the inverter (2026-12-27). The door servo is planned. The USB console and
-live network settings work on the board (2026-12-27). The current gains come from nine constant-power runs of the 2400 W
+live network settings work on the board (2026-12-27). Controller settings
+saved from the page work on the board (2026-12-29); NVS is 27 % full (168 of 630 entries). The current gains come from nine constant-power runs of the 2400 W
 oven and a simulation. One profile run (`FW/data/test1.csv`) confirmed them:
 within 4 °C of the target up to the end of the peak hold, peak +1.5 °C. The
 open-TC1 trip works on the oven (2026-12-26); the other trips are not checked yet. The ~3 °C channel mismatch of the

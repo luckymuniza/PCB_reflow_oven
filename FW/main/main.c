@@ -194,6 +194,10 @@ void app_main(void)
     if (perr != ESP_OK) {
         ESP_LOGE(TAG, "profiles not available: %s", esp_err_to_name(perr));
     }
+    /* The saved controller parameters; the defaults are already in use. */
+    ctrl_params_t params;
+    ctrl_params_load(&params);
+    controller_set_params(&params);
     /* Needs NVS too, for the saved speed. Not fatal either: the
      * oven works without the fan control. */
     esp_err_t ferr = fan_init();

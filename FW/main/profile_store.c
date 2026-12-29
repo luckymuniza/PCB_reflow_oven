@@ -4,7 +4,7 @@
  * flash partition, with namespaces as folders. Everything here is in the
  * namespace "reflow":
  *
- *   "p0".."p9"  one profile each, stored as a "blob": the name in a fixed
+ *   "p0".."p19" one profile each, stored as a "blob": the name in a fixed
  *               PROFILE_NAME_SIZE bytes, then the profile_point_t array copied
  *               byte for byte (8 bytes per point). The point count is not
  *               stored; it follows from the blob length.

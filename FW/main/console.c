@@ -22,6 +22,7 @@
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "hal/usb_serial_jtag_ll.h"
+#include "nvs.h"
 
 #include "app_config.h"
 #include "net_config.h"
@@ -214,7 +215,7 @@ static bool ask_ip(const char *name, esp_ip4_addr_t *ip)
 static void cmd_help(void)
 {
     printf("\nReflow oven controller - commands:\n"
-           "  status     show the network settings and the connection\n"
+           "  status     show the network settings, connection and flash use\n"
            "  wifi       choose the WiFi network and enter its password\n"
            "  ip         set DHCP or a fixed address, subnet mask, gateway, DNS\n"
            "  defaults   go back to the network settings built into the firmware\n"
@@ -223,7 +224,7 @@ static void cmd_help(void)
            "Esc cancels a question.\n");
 }
 
-static void cmd_status(void)
+static void print_network(void)
 {
     net_config_t c;
     net_config_load(&c);
@@ -250,6 +251,17 @@ static void cmd_status(void)
     printf("DNS      : " IPSTR "\n", IP2STR(&c.dns));
     if (w.connected) {
         printf("Web page : http://" IPSTR ":%d/\n", IP2STR(&w.ip), HTTP_PORT);
+    }
+}
+
+static void cmd_status(void)
+{
+    print_network();
+    nvs_stats_t st;
+    if (nvs_get_stats(NULL, &st) == ESP_OK) {
+        /* available leaves out the page NVS keeps in reserve. */
+        printf("Storage  : %u of %u entries used\n", (unsigned)st.used_entries,
+               (unsigned)(st.used_entries + st.available_entries));
     }
 }
 

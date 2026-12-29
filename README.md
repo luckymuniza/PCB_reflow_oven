@@ -119,7 +119,7 @@ The board is flashed and monitored over its own USB connector. If flashing does
 not start, hold BOOT, press and release RESET, then release BOOT. The console is set to
 USB in `sdkconfig`, because the UART pins belong to the RS485 port.
 
-Current footprint: 1000 KB of the 1.5 MB app partition (33 % free).
+Current footprint: 1012 KB of the 1.5 MB app partition (33 % free).
 
 ---
 
@@ -130,7 +130,7 @@ rate) and the list of commands appears. If it does not, press Enter or type `hel
 
 | Command | Does |
 |---|---|
-| `status` | shows the network, the connection and the address of the web page |
+| `status` | shows the network, the connection, the address of the web page and how full the settings storage (NVS) is |
 | `wifi` | lists the visible networks; enter a number, or type the name of a hidden one, then the password |
 | `ip` | DHCP, or a fixed address with subnet mask, gateway and DNS |
 | `defaults` | returns to the settings built into the firmware |
@@ -160,7 +160,7 @@ Browse to the device's address (the console command `status` shows it).
 5. **Download CSV** after the run, before pressing Start again (a new start
    clears the chart).
 
-**Several profiles.** The ESP stores up to 10 named profiles. The box next to
+**Several profiles.** The ESP stores up to 20 named profiles. The box next to
 *Profile* shows the active one, which is also the one *Start profile* runs;
 choosing another loads it into the table. Below *Load* / *Save* is a name
 field, which shows the active profile's name:
@@ -191,6 +191,12 @@ around the set value, for example 40 % ↔ 60 %, with a new value every 3 s
 again, or stop the fan. The inverter's ramps P09 and P10 must be at most about
 10 s. Each change writes P102, which the inverter keeps only in RAM (checked by switching
 it off and on), so this does not wear its flash.
+
+**Settings** (button at the top) opens the controller parameters, for tuning after a
+change of the oven: heating rate, two heat losses, room temperature, look-ahead, Kp
+and Ti. They are saved in flash and used from the next run; during a run a change is
+refused. *Fill in defaults* and *Save to ESP* returns to the values in
+`app_config.h`. The safety limits are not there, they change only with the firmware.
 
 **Profile semantics.** Time 0 is the moment you press Start. Between points
 the target is a straight line; after the last point the heater turns off. A
@@ -243,7 +249,7 @@ like random dropouts.
 ### Profile limits
 
 ```c
-#define PROFILE_MAX_COUNT   10
+#define PROFILE_MAX_COUNT   20
 #define PROFILE_MAX_POINTS  32
 #define PROFILE_TEMP_MIN_C  (-20)
 #define PROFILE_TEMP_MAX_C  500
@@ -271,6 +277,9 @@ the safety cutoff.
 #define CTRL_NORISE_MIN_C       5
 #define CTRL_DEVIATION_C        30
 ```
+
+`MODEL_*`, `CTRL_KP` and `CTRL_TI_S` are only the defaults: values saved with the
+page's *Settings* button win over them.
 
 See [How the controller works](#how-the-controller-works) for what these mean
 and where the numbers come from.
@@ -500,6 +509,8 @@ returned per request; a client further behind issues another request.
 ```
 POST /api/fan?cmd=start&speed=<0..100>[&vary=1]
 POST /api/fan?cmd=stop
+GET  /api/settings          controller parameters: value, default and limits
+POST /api/settings          body: "key=value" lines; refused during a run
 GET  /api/profile           active profile, list of all profiles, and the limits
 POST /api/profile?id=N      save points; body: one "t_s,temp_cc" line per point
 POST /api/profiles?cmd=select&id=N
@@ -510,6 +521,9 @@ POST /api/control?cmd=start&id=N       refused if N is not the active profile
 POST /api/control?cmd=stop
 POST /api/control?cmd=manual&power=<0..100>
 ```
+
+Settings are integers in thousandths of the unit shown on the page
+(`gain=4100` is 4.1 °C/s).
 
 A refused command answers `409` with the reason as plain text (for example
 `clear the fault with Stop first`).
@@ -525,13 +539,14 @@ FW/main/
   thermocouple.c/.h  MAX31856 driver: configuration, one-shot conversions, faults
   sample_store.c/.h  thread-safe ring buffer of samples
   controller.c/.h    profile runner, feed-forward + PI, safety trips
+  ctrl_params.c/.h   controller parameters in NVS flash, defaults and limits
   fan.c/.h           fan inverter, Modbus RTU over RS485
   heater.c/.h        software time-proportioned SSR output, stale-command fail-off
   profile_store.c/.h named profiles in NVS flash, kept sorted by time
   wifi_sta.c/.h      station mode, static IP, auto-reconnect
   net_config.c/.h    network settings in NVS flash
   console.c/.h       commands on the USB serial port
-  web_server.c/.h    HTTP server: samples, profile, control
+  web_server.c/.h    HTTP server: samples, profile, control, settings
   index.html         the web interface, embedded into the binary
 ```
 
@@ -542,7 +557,7 @@ FW/main/
 - **Controller tuning is confirmed by two runs only** (`FW/data/test1.csv` on the
   old board, `FW/data/test2.csv` on the new one).
   More logged runs, with different profiles and loads, would show whether to
-  adjust `MODEL_LEAD_S`, `CTRL_KP` and `CTRL_TI_S`.
+  adjust look-ahead, Kp and Ti (*Settings* on the page).
 - **Only the open-TC1 safety trip has been tested on this oven.** Over-temperature,
   no-rise and below-target have not.
 - **No calibration.** No per-channel offset or gain correction is applied.
@@ -566,11 +581,12 @@ FW/main/
 Done:
 
 1. Two-channel measurement, console log, live web chart.
-2. Profile editing in the browser, up to 10 named profiles in flash.
+2. Profile editing in the browser, up to 20 named profiles in flash.
 3. Heater / SSR output and profile-following control (feed-forward + PI).
 4. Safety trips, stale-command fail-off, panicking task watchdog.
 5. Fan control through the inverter (Modbus RTU over RS485).
 6. Network setup on the USB console.
+7. Controller parameters editable on the page.
 
 Next:
 
