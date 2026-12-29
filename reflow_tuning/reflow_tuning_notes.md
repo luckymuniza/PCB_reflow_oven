@@ -47,6 +47,23 @@ Next:
 - Check that TC1 stays on the PCB: after the no-soak peak it fell up to 47 °C below TC2, from
   the door's cold air or from lost contact.
 
+### Old Chinese paste, and the paste for the boards (2026-12-28)
+
+One trial with an old tin-lead paste (Mechanic, more than a year old) and the long soak. No
+log was saved. It melted, but the balls joined into bigger ones. The area with the bigger
+parts melted last and was the worst. Likely causes, not checked: weak old flux used up in the
+soak, and that area being colder.
+
+**Decision:** the boards are assembled with the Sn62Pb36Ag2 paste. Its flux washes off with
+IPA, which also removes the loose balls; the flux of the Chinese paste is very hard to remove.
+
+- Use the no-soak profile. Do one board first and check it before the rest.
+- Wash soon after cooling with a soft brush, then rinse with fresh IPA. Flush under ICs and
+  0603 parts. Keep IPA out of switches, relays, buzzers and connectors, and away from the hot
+  oven. Let the board dry fully before power.
+- Washing removes only loose balls. Check the 0.65 mm pins under magnification, and check for
+  shorts from the supply rails to GND.
+
 ### Fan: steady against varying speed (2026-12-28)
 
 Opposite corners of the PCB, one run each, 40-185 s, same profile:
