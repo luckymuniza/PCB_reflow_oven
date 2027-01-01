@@ -5,7 +5,7 @@
  *   GET  /api/profile       active profile, list of all, and the limits
  *   POST /api/profile?id=N  save the points of profile N to flash
  *   POST /api/profiles?cmd= select&id=N | new | rename&id=N | delete&id=N
- *   POST /api/control?cmd=  start&id=N | stop | manual&power=N
+ *   POST /api/control?cmd=  start&id=N | stop | manual&power=N | hold&temp=N
  *   GET  /api/settings      controller parameters with defaults and limits
  *   POST /api/settings      change and save them
  *   POST /api/fan?cmd=      start&speed=N[&vary=1] | stop
@@ -188,6 +188,10 @@ static esp_err_t samples_get(httpd_req_t *req)
          cs.run_s, cs.duration_s);
     if (cs.reason != NULL) {
         emit(&e, ",\"reason\":\"%s\"", cs.reason);
+    }
+    /* Only for a session at constant temperature, also after Stop. */
+    if (cs.hold_cc != 0) {
+        emit(&e, ",\"hold\":%" PRId32, cs.hold_cc);
     }
     if (cs.session_valid) {
         emit(&e, ",\"session_start_ms\":%" PRIu32, cs.session_start_ms);
@@ -516,6 +520,7 @@ static esp_err_t profiles_post(httpd_req_t *req)
 }
 
 /* POST /api/control?cmd=start&id=N | stop | manual&power=<0..100 %>
+ *                          | hold&temp=<whole C>
  * Start always runs the active profile. id says which one the page shows; if
  * another browser has selected a different one since, the start is refused
  * instead of heating with a profile the user does not see.
@@ -548,6 +553,15 @@ static esp_err_t control_post(httpd_req_t *req)
             return ESP_FAIL;
         }
         refused = controller_manual((uint16_t)(pct * 10));
+    } else if (strcmp(cmd, "hold") == 0) {
+        char *end;
+        httpd_query_key_value(query, "temp", val, sizeof(val));
+        long c = strtol(val, &end, 10);
+        if (val[0] == '\0' || *end != '\0' || c < 0 || c > PROFILE_TEMP_MAX_C) {
+            httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad temperature");
+            return ESP_FAIL;
+        }
+        refused = controller_hold((int32_t)c * 100);
     } else {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "unknown command");
         return ESP_FAIL;

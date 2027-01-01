@@ -63,11 +63,15 @@ A run uses a copy of the profile taken at Start; a profile not
 starting at 0 s gets an implicit first point at the oven's current
 temperature.
 
+Constant temperature (`CTRL_HOLD`, `controller_hold()`) is run as a two-point profile,
+a ramp of `HOLD_RAMP_CC_S` from TC1 to the target, after which `sp_at()` stays flat. It
+has no time limit. `ctl.hold` marks such a session, also after Stop.
+
 The model and PI parameters are set in the page's Settings dialog
 (`GET`/`POST /api/settings`, `ctrl_params.c`) and kept in NVS (`ctl1`, namespace
 `reflow`); saved values win over `MODEL_*`, `CTRL_KP` and `CTRL_TI_S`, which are only
 the defaults. Integers in thousandths of the page's unit. Changing `ctrl_params_t`
-needs a new NVS key. `controller_set_params()` refuses during a run. The safety
+needs a new NVS key. `controller_set_params()` refuses during a run or hold. The safety
 limits are deliberately not editable there.
 
 `heater.c` time-proportions in software: a 10 ms `esp_timer` (one 50 Hz
@@ -89,7 +93,7 @@ Two independent fail-offs:
 
 Safety trips (`CTRL_*`): TC1 `nan`, TC1 ≥ 280 °C, no 5 °C rise after 60 s at
 ≥ 95 % power, and > 30 °C below target while falling. All but the last apply
-in runs and in manual mode. The last applies only in runs, and only where
+in runs, hold and manual mode. The last applies only in runs and hold, and only where
 the profile is rising or holding: it detects a heater that is not heating,
 and in a cooling segment being below target is normal (it falsely tripped
 there when the door was opened). Trips switch the heater off and latch as
@@ -203,7 +207,7 @@ absolute and monotonic; they are never reduced modulo the ring size outside
 the store itself.
 
 The chart shows one **session**. A session begins when a profile run starts
-or manual mode is entered from another state, and lasts until the next one;
+or manual or hold mode is entered from another state, and lasts until the next one;
 Stop does not end it, so a reloaded page still shows the last run. Its device
 time comes in `ctl.session_start_ms`, and that is the chart's time 0, so a
 run lines up with its profile. Before any session the chart stays empty and
@@ -219,7 +223,7 @@ rather than clearing it.
 Each sample row is `[t_ms, T1, T2, target|null, power_pm]`. Every response also
 carries `tc`, the latest cold junction and fault flags of both converters (no
 history), and a `ctl` object (state, power, run time, fault reason, and
-`session_start_ms` on the samples' clock, described above). Commands go to `POST /api/control?cmd=start|stop|manual&power=N`;
+`session_start_ms` on the samples' clock, described above). Commands go to `POST /api/control?cmd=start|stop|manual&power=N|hold&temp=N`;
 a refusal is HTTP 409 with the reason as text.
 
 ### Reflow profile
@@ -274,7 +278,8 @@ run on it (`FW/data/test2.csv`, 215 °C peak) stayed within about 4 °C of the t
 from 35 s to the end of the peak hold, peak +0.7 °C, with unchanged gains. Modbus RS485 fan control
 works with the inverter (2026-12-27). The door servo is planned. The USB console and
 live network settings work on the board (2026-12-27). Controller settings
-saved from the page work on the board (2026-12-29); NVS is 27 % full (168 of 630 entries). The current gains come from nine constant-power runs of the 2400 W
+saved from the page work on the board (2026-12-29); NVS is 27 % full (168 of 630 entries). Constant temperature
+works on the oven (2027-01-01). The current gains come from nine constant-power runs of the 2400 W
 oven and a simulation. One profile run (`FW/data/test1.csv`) confirmed them:
 within 4 °C of the target up to the end of the peak hold, peak +1.5 °C. The
 open-TC1 trip works on the oven (2026-12-26); the other trips are not checked yet. The ~3 °C channel mismatch of the

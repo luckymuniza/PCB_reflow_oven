@@ -201,6 +201,9 @@ applyTheme();
         <button id="mset">Manual power</button>
       </div>
       <div class="row">
+        <label class="f" title="The box above sets a temperature, which the controller keeps until Stop"><input id="mhold" type="checkbox">constant temperature</label>
+      </div>
+      <div class="row">
         <input id="fs" type="number" step="1" min="0" max="100" placeholder="fan %" aria-label="Fan speed percent">
         <button id="fstart" title="Also applies a new speed while the fan runs">Start fan</button>
         <button id="fstop">Stop fan</button>
@@ -282,7 +285,7 @@ var data = { t: [], a: [], b: [], s: [], p: [] };
 var ctl = null;              // controller status from the latest response
 var cursor = null;           // null until the first response tells us head
 // The chart shows one session: from Start profile (or entering manual
-// power) on, with the session's start as time 0. Before any session the
+// power or constant temperature) on, with the session's start as time 0. Before any session the
 // chart stays empty and only the readout cards update.
 var sessionMs = null;        // device time the charted session started
 var latest = { a: null, b: null, s: null, p: null };   // for the cards
@@ -397,7 +400,7 @@ function draw(){
   var n = data.t.length;
   $("empty").style.display = n ? "none" : "flex";
   $("empty").textContent = (sessionMs === null)
-    ? "the chart starts when you press Start profile or set Manual power"
+    ? "the chart starts when you start a profile, manual power or constant temperature"
     : "waiting for the first sample";
 
   var lim = axisLimits();
@@ -1032,13 +1035,35 @@ function startRun(){
 }
 
 function setManual(){
-  var s = $("mp").value.trim();
+  var ok, s = $("mp").value.trim();
+  if ($("mhold").checked){
+    // The ESP refuses what is too close to its safety cutoff.
+    ok = /^\d+$/.test(s) && Number(s) > 0 && Number(s) <= LIM.tmax;
+    $("mp").classList.toggle("bad", !ok);
+    if (!ok){ setCtlMsg("temperature must be a whole number in °C", true); return; }
+    command("cmd=hold&temp=" + Number(s));
+    return;
+  }
   var v = Number(s);
-  var ok = s !== "" && isFinite(v) && v === Math.round(v) && v >= 0 && v <= 100;
+  ok = s !== "" && isFinite(v) && v === Math.round(v) && v >= 0 && v <= 100;
   $("mp").classList.toggle("bad", !ok);
   if (!ok){ setCtlMsg("power must be a whole number 0..100", true); return; }
   command("cmd=manual&power=" + v);
 }
+
+// The box is emptied on a change, so that a temperature is never taken for a
+// power or the other way round.
+function showManualMode(){
+  var hold = $("mhold").checked;
+  $("mp").value = "";
+  $("mp").classList.remove("bad");
+  $("mp").placeholder = hold ? "temp °C" : "power %";
+  $("mp").setAttribute("aria-label", hold ? "Constant temperature" : "Manual power percent");
+  $("mp").max = hold ? LIM.tmax : 100;
+  $("mset").textContent = hold ? "Heat and hold" : "Manual power";
+}
+
+var holdShown = false;       // the running mode sets the checkbox once, on load
 
 // The fan runs on its own; oven Start and Stop do not touch it. The commands
 // are only queued, updateFan() shows what became of them.
@@ -1073,10 +1098,15 @@ function updateFan(f){
 
 function updateControl(){
   var st = ctl ? ctl.state : null;
+  if (!holdShown){
+    holdShown = true;
+    if (st === "hold"){ $("mhold").checked = true; showManualMode(); $("mp").value = ctl.hold / 100; }
+  }
   var text = "--", cls = "state";
   if (st === "idle") text = "Idle, heater off";
   else if (st === "manual") { text = "Manual, " + fmt(ctl.power / 10, 1) + " %"; cls += " run"; }
   else if (st === "running") { text = "Running " + clockLabel(ctl.run_s) + " / " + clockLabel(ctl.duration_s); cls += " run"; }
+  else if (st === "hold") { text = "Constant " + ctl.hold / 100 + " °C, " + clockLabel(ctl.run_s); cls += " run"; }
   else if (st === "done") text = "Profile finished, heater off";
   else if (st === "fault") { text = "FAULT, heater off"; cls += " fault"; }
   $("cstate").textContent = text;
@@ -1098,6 +1128,7 @@ function updateControl(){
 $("cstart").addEventListener("click", startRun);
 $("cstop").addEventListener("click", function(){ command("cmd=stop"); });
 $("mset").addEventListener("click", setManual);
+$("mhold").addEventListener("change", showManualMode);
 $("fstart").addEventListener("click", startFan);
 $("fstop").addEventListener("click", function(){ command("cmd=stop", "/api/fan"); });
 $("fs").addEventListener("keydown", function(e){ if (e.key === "Enter") startFan(); });
@@ -1362,6 +1393,7 @@ function matchesTargets(pts){
 // have been edited since the run, and another browser may have started it, so a
 // profile is written only if the recorded targets agree with it.
 function profileLines(){
+  if (ctl && ctl.hold) return ["# constant temperature, last set to " + ctl.hold / 100 + " C"];
   if (!data.s.some(function(v){ return v !== null; })) return ["# no profile run"];
   var saved = { name: activeName(), points: parsePoints(savedText) };
   var run = [startedRun, saved].filter(function(r){

@@ -5,18 +5,19 @@
  *
  *   event              allowed from               goes to
  *   -----------------  -------------------------  --------
- *   start              IDLE, MANUAL, DONE         RUNNING
- *   manual             IDLE, MANUAL, DONE         MANUAL
+ *   start              all but RUNNING, FAULT     RUNNING
+ *   manual             all but RUNNING, FAULT     MANUAL
+ *   hold               all but RUNNING, FAULT     HOLD
  *   profile time ends  RUNNING                    DONE
- *   safety trip        RUNNING, MANUAL            FAULT
+ *   safety trip        RUNNING, MANUAL, HOLD      FAULT
  *   stop               any                        IDLE
  *
- * The heater is on only in RUNNING and MANUAL. FAULT accepts nothing but
+ * The heater is on only in RUNNING, MANUAL and HOLD. FAULT accepts nothing but
  * Stop, so a trip cannot be overridden by accident.
  *
  * Threading: two tasks touch this module. The sampling loop in main.c calls
  * controller_tick() every second; the HTTP server task calls
- * controller_start/manual/stop/status() whenever a request arrives. Every
+ * controller_start/manual/hold/stop/status() whenever a request arrives. Every
  * public function takes s_lock, so all the s_* variables below are only ever
  * read or written by one task at a time. Commands only change the state; the
  * heater power itself is computed and applied in the next tick.
@@ -55,10 +56,11 @@ static uint16_t     s_power_pm;     /* power applied on the last tick */
 static uint16_t     s_manual_pm;    /* power requested in manual mode */
 
 /* A session is what the page charts: it begins when a profile run starts or
- * manual mode is entered, and is kept after Stop so a reloaded page can
+ * manual or constant-temperature mode is entered, and is kept after Stop so a reloaded page can
  * still show the last one. */
 static bool     s_session_valid;
 static uint32_t s_session_start_ms;
+static int32_t  s_hold_cc;      /* the session keeps this temperature, 0 = no */
 
 /* Latest TC1 reading, so a start can check the sensor and anchor the run. */
 static int32_t  s_t1_cc;
@@ -67,7 +69,8 @@ static uint32_t s_t1_ms;
 
 /* The run: a copy of the profile taken at start, so editing or saving a new
  * profile cannot change a run in progress. One extra slot for the implicit
- * starting point. */
+ * starting point. A constant temperature is run as a short profile too: a ramp
+ * to it, after which sp_at() stays flat. */
 static profile_point_t s_prof[PROFILE_MAX_POINTS + 1];
 static size_t   s_prof_n;
 static uint32_t s_run_start_ms; /* device time the run started */
@@ -142,7 +145,7 @@ static int32_t sp_at(uint32_t run_ms)
     return s_prof[s_prof_n - 1].temp_cc;
 }
 
-/* One control step of a profile run. Returns the power fraction 0..1.
+/* One control step of a profile run or constant temperature. Returns the power fraction 0..1.
  *
  *   u = u_ff + Kp * err + integ
  *
@@ -232,13 +235,13 @@ static float run_step(uint32_t now, int32_t t1_cc, bool t1_valid)
 
 /* Returns a fault reason, or NULL when everything is in order.
  *
- * Called every tick while the heater may be on (RUNNING or MANUAL), with the
+ * Called every tick while the heater may be on (RUNNING, MANUAL or HOLD), with the
  * power u that is about to be applied. The checks, cheapest and most serious
  * first:
  *   1. TC1 unreadable          - we are blind, so never heat.
  *   2. TC1 at/above the cutoff - absolute over-temperature limit.
  *   3. no rise at full power   - probe outside the oven, or heater dead.
- *   4. far below target and still falling (runs only) - heater not heating
+ *   4. far below target and still falling (not in manual) - heater not heating
  *      while the profile wants heat.
  * Returning a reason makes controller_tick() latch FAULT and force 0 power. */
 static const char *safety_check(uint32_t now, int32_t t1_cc, bool t1_valid, float u)
@@ -286,11 +289,11 @@ static const char *safety_check(uint32_t now, int32_t t1_cc, bool t1_valid, floa
      * profile rises or holds. In a cooling segment being below target is
      * harmless and is what opening the door does.
      *
-     * All four must hold: a run (not manual), CTRL_FALLING_WINDOW_S of
+     * All four must hold: a target (not manual), CTRL_FALLING_WINDOW_S of
      * history, more than CTRL_DEVIATION_C below target, and colder now than
      * CTRL_FALLING_WINDOW_S seconds ago. The last one keeps a slow but
      * recovering oven from tripping: being behind is fine while it climbs. */
-    if (s_state == CTRL_RUNNING && full && !s_sp_falling &&
+    if (s_state != CTRL_MANUAL && full && !s_sp_falling &&
         s_sp_cc - t1_cc > CTRL_DEVIATION_C * 100 && t1_cc < oldest) {
         return "far below target and falling";
     }
@@ -308,6 +311,7 @@ static void fill_status(ctrl_status_t *out)
         .sp_cc        = s_sp_cc,
         .session_valid    = s_session_valid,
         .session_start_ms = s_session_start_ms,
+        .hold_cc      = s_hold_cc,
         .run_s        = s_run_ms / 1000,
         .duration_s   = s_duration_s,
     };
@@ -327,8 +331,8 @@ const char *controller_set_params(const ctrl_params_t *p)
 {
     const char *refused = NULL;
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    if (s_state == CTRL_RUNNING) {
-        refused = "a profile is running, the settings can be changed after it";
+    if (s_state == CTRL_RUNNING || s_state == CTRL_HOLD) {
+        refused = "the controller is heating, press Stop before changing its settings";
     } else {
         s_params  = *p;
         s_gain    = (float)p->v[CP_GAIN] / 1e3f;
@@ -378,11 +382,14 @@ void controller_tick(uint32_t now, int32_t t1_cc, bool t1_valid,
         } else {
             u = run_step(now, t1_cc, t1_valid);
         }
+    } else if (s_state == CTRL_HOLD) {
+        s_run_ms = now - s_run_start_ms;
+        u = run_step(now, t1_cc, t1_valid);
     } else if (s_state == CTRL_MANUAL) {
         u = (float)s_manual_pm / 1000.0f;
     }
 
-    if (s_state == CTRL_RUNNING || s_state == CTRL_MANUAL) {
+    if (s_state == CTRL_RUNNING || s_state == CTRL_MANUAL || s_state == CTRL_HOLD) {
         const char *why = safety_check(now, t1_cc, t1_valid, u);
         if (why != NULL) {
             s_state  = CTRL_FAULT;
@@ -399,6 +406,13 @@ void controller_tick(uint32_t now, int32_t t1_cc, bool t1_valid,
     fill_status(out);
 
     xSemaphoreGive(s_lock);
+}
+
+/* NULL if the last TC1 reading is good and recent. Caller holds s_lock. */
+static const char *t1_problem(uint32_t now)
+{
+    /* Last reading bad, or none for 3 s (sampling loop not ticking). */
+    return (!s_t1_valid || now - s_t1_ms > 3000) ? "TC1 is not reading" : NULL;
 }
 
 /* Called from the HTTP task on "Start". The checks that only need the
@@ -433,10 +447,7 @@ const char *controller_start(void)
         refused = "already running";
     } else if (s_state == CTRL_FAULT) {
         refused = "clear the fault with Stop first";
-    } else if (!s_t1_valid || now - s_t1_ms > 3000) {
-        /* Last reading bad, or none for 3 s (sampling loop not ticking). */
-        refused = "TC1 is not reading";
-    } else {
+    } else if ((refused = t1_problem(now)) == NULL) {
         /* A profile that does not start at 0 s ramps from the oven's
          * temperature now, rather than jumping to its first point. */
         size_t k = 0;
@@ -453,6 +464,7 @@ const char *controller_start(void)
         s_run_ms       = 0;
         s_session_valid    = true;
         s_session_start_ms = now;
+        s_hold_cc      = 0;
         s_integ        = 0.0f;
         s_sp_falling   = false;
         s_prev_ms      = now;
@@ -481,10 +493,62 @@ const char *controller_manual(uint16_t power_pm)
             reset_safety();
             s_session_valid    = true;      /* changing power keeps the session */
             s_session_start_ms = now_ms();
+            s_hold_cc          = 0;
         }
         s_manual_pm = (power_pm > 1000) ? 1000 : power_pm;
         s_state     = CTRL_MANUAL;
         ESP_LOGI(TAG, "manual power %u.%u %%", s_manual_pm / 10, s_manual_pm % 10);
+    }
+    xSemaphoreGive(s_lock);
+    return refused;
+}
+
+/* The target ramps up from the oven's temperature rather than jumping, so the
+ * controller does not overshoot; to a lower temperature it jumps, as only
+ * waiting helps there. */
+const char *controller_hold(int32_t temp_cc)
+{
+    if (temp_cc <= 0) {
+        return "the temperature is too low";
+    }
+    if (temp_cc > (CTRL_SAFETY_MAX_C - CTRL_SAFETY_MARGIN_C) * 100) {
+        return "the temperature is too close to the safety cutoff";
+    }
+
+    const char *refused = NULL;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    uint32_t now = now_ms();
+    if (s_state == CTRL_RUNNING) {
+        refused = "stop the profile run first";
+    } else if (s_state == CTRL_FAULT) {
+        refused = "clear the fault with Stop first";
+    } else if ((refused = t1_problem(now)) == NULL) {
+        s_prof_n = 0;
+        int32_t rise = temp_cc - s_t1_cc;
+        if (rise > 0) {
+            s_prof[s_prof_n++] = (profile_point_t){ .t_s = 0, .temp_cc = s_t1_cc };
+        }
+        s_prof[s_prof_n++] = (profile_point_t){
+            .t_s     = (rise > 0) ? (rise + HOLD_RAMP_CC_S - 1) / HOLD_RAMP_CC_S : 0,
+            .temp_cc = temp_cc,
+        };
+        s_duration_s   = 0;
+        s_run_start_ms = now;
+        s_run_ms       = 0;
+        /* A new temperature while one is kept continues the session, and the
+         * integral term, which holds what the model gets wrong. */
+        if (s_state != CTRL_HOLD) {
+            s_session_valid    = true;
+            s_session_start_ms = now;
+            s_integ        = 0.0f;
+            s_sp_falling   = false;
+            s_prev_ms      = now;
+            s_reason       = NULL;
+            reset_safety();
+        }
+        s_hold_cc = temp_cc;
+        s_state   = CTRL_HOLD;
+        ESP_LOGI(TAG, "constant temperature %" PRId32 " C", temp_cc / 100);
     }
     xSemaphoreGive(s_lock);
     return refused;
@@ -517,6 +581,7 @@ const char *controller_state_name(ctrl_state_t s)
     case CTRL_IDLE:    return "idle";
     case CTRL_MANUAL:  return "manual";
     case CTRL_RUNNING: return "running";
+    case CTRL_HOLD:    return "hold";
     case CTRL_DONE:    return "done";
     case CTRL_FAULT:   return "fault";
     }

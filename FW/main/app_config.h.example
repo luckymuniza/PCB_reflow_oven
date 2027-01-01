@@ -83,6 +83,10 @@
                                            0.04 is close to oscillating here */
 #define CTRL_TI_S           80.0f       /* integral time */
 
+/* Constant temperature: how fast the target rises from the oven's temperature
+ * to the set one. */
+#define HOLD_RAMP_CC_S      200     /* centi-degrees per s: 200 = 2 C/s */
+
 /* Safety, applied in profile runs and in manual mode. Any trip turns the
  * heater off and latches until Stop. */
 #define CTRL_SAFETY_MAX_C       280     /* hard cutoff on TC1 */

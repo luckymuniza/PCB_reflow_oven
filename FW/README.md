@@ -119,7 +119,7 @@ The board is flashed and monitored over its own USB connector. If flashing does
 not start, hold BOOT, press and release RESET, then release BOOT. The console is set to
 USB in `sdkconfig`, because the UART pins belong to the RS485 port.
 
-Current footprint: 1012 KB of the 1.5 MB app partition (33 % free).
+Current footprint: 1014 KB of the 1.5 MB app partition (32 % free).
 
 ---
 
@@ -177,6 +177,13 @@ or clear the field first. Names can be 31 bytes long (accented letters take 2).
 
 **Manual power** holds a fixed power (0–100 %) with the same safety checks.
 It is meant for tests, such as a step response for tuning.
+
+**Constant temperature.** Tick the box below *Manual power* and the field above it
+takes a temperature (whole °C, up to 275) instead of a power. *Heat and hold*
+raises the target at 2 °C/s (`HOLD_RAMP_CC_S`) from the oven's temperature and keeps it
+**until Stop; there is no time limit**. Press it again with another value to change the
+temperature. Control is on TC1 with the same controller and safety checks as a profile,
+so opening the door can trip "far below target and falling".
 
 **Fan.** Type a speed (0–100 %) below *Manual power* and press *Start fan*; press it
 again to apply a new speed while the fan runs. *Stop fan* stops it. The line below
@@ -497,7 +504,8 @@ flash (absent if there is none).
 Fan commands are only queued: `busy` is true until they are sent, and `error`
 says why the last one failed.
 
-`ctl.state` is `idle`, `manual`, `running`, `done` or `fault`; a fault adds
+`ctl.state` is `idle`, `manual`, `running`, `hold`, `done` or `fault`; `ctl.hold` is the
+constant temperature in centi-degrees (only for such a session, also after Stop); a fault adds
 `"reason"`. `session_start_ms` is on the same clock as `t_ms`.
 
 The client passes back the `next` value it last received as its `since`
@@ -520,6 +528,7 @@ POST /api/profiles?cmd=delete&id=N
 POST /api/control?cmd=start&id=N       refused if N is not the active profile
 POST /api/control?cmd=stop
 POST /api/control?cmd=manual&power=<0..100>
+POST /api/control?cmd=hold&temp=<whole C>
 ```
 
 Settings are integers in thousandths of the unit shown on the page
@@ -587,6 +596,7 @@ Done:
 5. Fan control through the inverter (Modbus RTU over RS485).
 6. Network setup on the USB console.
 7. Controller parameters editable on the page.
+8. Constant temperature without a profile.
 
 Next:
 
