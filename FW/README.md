@@ -175,6 +175,11 @@ With an empty name field, Copy adds a number to the copied name and New uses
 `Profile 1`, `Profile 2`, ... A name that is already used is refused, so change
 or clear the field first. Names can be 31 bytes long (accented letters take 2).
 
+**Zoom.** Type a number of seconds into *X window* and the chart shows only the newest
+part of that length and follows it. Scroll with the bar below the chart, the mouse
+wheel over it, or by dragging it; the chart then stays there. *End* goes back to the
+newest sample and follows it again. An empty field shows everything.
+
 **Manual power** holds a fixed power (0–100 %) with the same safety checks.
 It is meant for tests, such as a step response for tuning.
 
@@ -439,7 +444,7 @@ its noise.
   It records a **session**: it stays empty until *Start profile* or *Manual
   power*, and time 0 is that moment, so a run lines up with its profile. The
   session stays on the chart after the run ends, until the next start.
-- **Axis fields:** Y min / Y max (−20 to 500 °C) and X max (seconds); empty
+- **Axis fields:** Y min / Y max (−20 to 500 °C) and X window (seconds); empty
   means automatic.
 - **Theme** (top right) switches between auto, light and dark; auto follows the
   system. Each browser remembers its own choice.

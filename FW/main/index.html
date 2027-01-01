@@ -82,7 +82,8 @@ applyTheme();
   @media (max-width:860px){ .main{grid-template-columns:minmax(0,1fr)} }
   .chart{background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:8px}
   .chart-box{position:relative; width:100%; height:62vh; min-height:300px}
-  canvas{display:block; width:100%; height:100%}
+  canvas{display:block; width:100%; height:100%; touch-action:pan-y}
+  #xscroll{display:none; width:calc(100% - 94px); margin:4px 40px 0 54px; padding:0; accent-color:var(--s1); cursor:pointer}
   .empty{
     position:absolute; inset:0; display:flex; align-items:flex-start; justify-content:center;
     padding-top:28px;
@@ -173,8 +174,9 @@ applyTheme();
     <label class="f">Y max <input id="ymax" type="number" step="any" placeholder="auto"></label>
     <span class="meta">&deg;C</span>
     <span class="sep"></span>
-    <label class="f">X max <input id="xmax" type="number" step="any" min="1" placeholder="auto"></label>
+    <label class="f" title="Show only this many seconds; empty = everything">X window <input id="xmax" type="number" step="any" min="1" placeholder="auto"></label>
     <span class="meta">s</span>
+    <button id="xend" title="Go to the newest sample and follow it">End</button>
     <span class="sep"></span>
     <button id="pause" aria-pressed="false">Pause</button>
     <button id="csv">Download CSV</button>
@@ -186,6 +188,7 @@ applyTheme();
         <canvas id="cv"></canvas>
         <div class="empty" id="empty">waiting for the first sample</div>
       </div>
+      <input id="xscroll" type="range" min="0" step="any" aria-label="Scroll the chart">
     </div>
 
     <div class="side">
@@ -307,6 +310,12 @@ var savedText = "";          // serialised form of what the ESP holds
 var startedRun = null;       // {name, points} last started from this page
 var plotMap = null;          // last draw's coordinate mapping, for clicks
 
+// With a limited X window the chart follows the newest sample until the user
+// scrolls; then it stays at viewStart until End is pressed.
+var follow = true;
+var viewStart = 0;           // left edge in s, while not following
+var view = { t0: 0, span: 1, max: 0 };   // as last drawn; max = largest t0
+
 var cv = document.getElementById("cv");
 var ctx = cv.getContext("2d");
 
@@ -406,14 +415,19 @@ function draw(){
   var lim = axisLimits();
   var i, p;
 
-  // X runs from 0 to the X max field, or in auto to whatever is later: the
-  // newest sample or the last profile point.
-  var tMax = lim.xmax;
-  if (tMax === null){
-    tMax = n ? data.t[n - 1] : 0;
-    for (i = 0; i < profile.length; i++) if (profile[i].t > tMax) tMax = profile[i].t;
-    if (tMax < 10) tMax = 10;
-  }
+  // X runs from t0 to tMax. In auto that is everything: 0 to the newest sample
+  // or the last profile point, whichever is later. With an X window it is that
+  // many seconds, ending at the newest sample or where the user scrolled to.
+  var tNew = n ? data.t[n - 1] : 0, tAll = tNew;
+  for (i = 0; i < profile.length; i++) if (profile[i].t > tAll) tAll = profile[i].t;
+  if (tAll < 10) tAll = 10;
+  var span = lim.xmax === null ? tAll : lim.xmax;
+  var t0Max = Math.max(0, tAll - span);
+  var t0 = lim.xmax === null ? 0
+         : Math.min(t0Max, Math.max(0, follow ? tNew - span : viewStart));
+  var tMax = t0 + span;
+  view = { t0: t0, span: span, max: t0Max };
+  updateScroll(lim.xmax !== null);
 
   // Last sample index worth drawing: the first one past tMax, so the line
   // runs to the right edge and the clip cuts it there.
@@ -424,19 +438,34 @@ function draw(){
     if (data.t[mid] > tMax){ iEnd = mid; hi = mid - 1; } else { lo = mid + 1; }
   }
 
+  // First one likewise: the last sample at or before t0.
+  var iStart = 0;
+  lo = 0; hi = n - 1;
+  while (lo <= hi){
+    mid = (lo + hi) >> 1;
+    if (data.t[mid] <= t0){ iStart = mid; lo = mid + 1; } else { hi = mid - 1; }
+  }
+
   var vmin = Infinity, vmax = -Infinity, any = false;
-  for (i = 0; i <= iEnd; i++){
+  for (i = iStart; i <= iEnd; i++){
     if (data.t[i] > tMax) break;
     var va = data.a[i], vb = data.b[i];
     if (va !== null){ if (va < vmin) vmin = va; if (va > vmax) vmax = va; any = true; }
     if (vb !== null){ if (vb < vmin) vmin = vb; if (vb > vmax) vmax = vb; any = true; }
   }
+  function fit(v){
+    if (v < vmin) vmin = v;
+    if (v > vmax) vmax = v;
+    any = true;
+  }
   for (i = 0; i < profile.length; i++){
     p = profile[i];
-    if (p.t > tMax) continue;
-    if (p.v < vmin) vmin = p.v;
-    if (p.v > vmax) vmax = p.v;
-    any = true;
+    if (p.t >= t0 && p.t <= tMax) fit(p.v);
+    // Where the profile line enters and leaves the window.
+    var q = profile[i - 1];
+    if (q && p.t > q.t) [t0, tMax].forEach(function(e){
+      if (e > q.t && e < p.t) fit(q.v + (p.v - q.v) * (e - q.t) / (p.t - q.t));
+    });
   }
   if (!any){ vmin = 0; vmax = 100; }
 
@@ -456,7 +485,7 @@ function draw(){
   var mL = 54, mR = 40, mT = band ? 6 + band : 12, mB = 26;
   var pw = Math.max(10, w - mL - mR), ph = Math.max(10, h - mT - mB);
 
-  function X(t){ return mL + t / tMax * pw; }
+  function X(t){ return mL + (t - t0) / span * pw; }
   function Y(v){ return mT + (ys.max - v) / (ys.max - ys.min) * ph; }
   function YP(pct){ return mT + (100 - pct) / 100 * ph; }   // right axis
   plotMap = { X: X, Y: Y };
@@ -479,8 +508,9 @@ function draw(){
 
   ctx.textAlign = "center";
   ctx.textBaseline = "top";
-  var xs = niceStep(tMax, Math.max(2, Math.min(10, Math.floor(pw / 80))));
-  for (k = 0; (t = k * xs) <= tMax + 1e-9; k++){
+  var xs = niceStep(span, Math.max(2, Math.min(10, Math.floor(pw / 80))));
+  var tick0 = Math.ceil(t0 / xs - 1e-9);
+  for (k = tick0; (t = k * xs) <= tMax + 1e-9; k++){
     x = Math.round(X(t)) + 0.5;
     ctx.strokeStyle = cGrid;
     ctx.beginPath(); ctx.moveTo(x, mT); ctx.lineTo(x, mT + ph); ctx.stroke();
@@ -503,7 +533,7 @@ function draw(){
     ctx.setLineDash([3, 3]);
     for (i = 0; i < profile.length; i++){
       t = profile[i].t;
-      if (t <= 0 || t > tMax) continue;
+      if (t <= t0 || t > tMax) continue;
       x = Math.round(X(t)) + 0.5;
       ctx.beginPath(); ctx.moveTo(x, mT - band); ctx.lineTo(x, mT + ph); ctx.stroke();
     }
@@ -523,7 +553,7 @@ function draw(){
     ctx.lineJoin = "round";
     ctx.beginPath();
     var open = false;
-    for (var i = 0; i <= iEnd; i++){
+    for (var i = iStart; i <= iEnd; i++){
       var v = arr[i];
       if (v === null){ open = false; continue; }
       var x = X(data.t[i]), y = Y(v);
@@ -540,7 +570,7 @@ function draw(){
   // Heater power as a faint violet step trace on the right-hand 0..100 % axis.
   var pathOpen = false, lastX = 0;
   ctx.beginPath();
-  for (i = 0; i <= iEnd; i++){
+  for (i = iStart; i <= iEnd; i++){
     x = X(data.t[i]);
     y = YP(data.p[i]);
     if (!pathOpen){ ctx.moveTo(x, YP(0)); ctx.lineTo(x, y); pathOpen = true; }
@@ -568,7 +598,9 @@ function draw(){
     var cP = css("--prof");
     ctx.save();
     ctx.beginPath();
-    ctx.rect(mL - 8, mT - 8, pw + 16, ph + 16);
+    // Scrolled away from 0 the line continues to the left: cut it at the axis.
+    var side = t0 > 0 ? 0 : 8;
+    ctx.rect(mL - side, mT - 8, pw + side + 8, ph + 16);
     ctx.clip();
     ctx.strokeStyle = cP;
     ctx.lineWidth = 1.8;
@@ -618,7 +650,7 @@ function draw(){
     for (i = 1; i < profile.length; i++){
       var a = profile[i - 1], b = profile[i];
       if (b.t === a.t) continue;
-      var x0 = X(Math.max(a.t, 0)), x1 = X(Math.min(b.t, tMax));
+      var x0 = X(Math.max(a.t, t0)), x1 = X(Math.min(b.t, tMax));
       if (x1 <= x0) continue;
       var s = (b.v - a.v) / (b.t - a.t);
       segLabel(parseFloat(s.toFixed(2)), " °C/s", x0, x1, mT - band + 8, cAxis);
@@ -636,6 +668,7 @@ function hitPoint(ev){
   var mx = ev.clientX - r.left, my = ev.clientY - r.top;
   var best = -1, bestD = 10 * 10;
   for (var i = 0; i < profile.length; i++){
+    if (profile[i].t < view.t0 || profile[i].t > view.t0 + view.span) continue;
     var dx = plotMap.X(profile[i].t) - mx, dy = plotMap.Y(profile[i].v) - my;
     var d = dx * dx + dy * dy;
     if (d <= bestD){ best = i; bestD = d; }
@@ -643,10 +676,55 @@ function hitPoint(ev){
   return best;
 }
 
-cv.addEventListener("click", function(ev){ select(hitPoint(ev), true); });
-cv.addEventListener("mousemove", function(ev){
-  cv.style.cursor = hitPoint(ev) >= 0 ? "pointer" : "default";
+/* ---- scrolling ------------------------------------------------------- */
+
+function updateScroll(windowed){
+  var el = $("xscroll");
+  el.style.display = windowed && view.max > 0 ? "block" : "none";
+  el.max = view.max;
+  el.value = view.t0;
+  $("xend").disabled = !windowed;
+  $("xend").setAttribute("aria-pressed", windowed && follow ? "true" : "false");
+}
+
+function scrollChart(t){
+  viewStart = Math.min(view.max, Math.max(0, t));
+  follow = false;
+  redraw();
+}
+
+function followEnd(){ follow = true; redraw(); }
+
+$("xscroll").addEventListener("input", function(){ scrollChart(Number(this.value)); });
+$("xend").addEventListener("click", followEnd);
+
+cv.addEventListener("wheel", function(ev){
+  if (view.max <= 0 || ev.ctrlKey) return;     // all visible: scroll the page
+  ev.preventDefault();
+  var d = ev.deltaX || ev.deltaY;
+  if (d) scrollChart((follow ? view.t0 : viewStart) + (d > 0 ? 1 : -1) * view.span / 10);
+}, { passive: false });
+
+// Dragging moves the chart; a press without movement is a click on a point.
+var drag = null, dragged = false;
+cv.addEventListener("pointerdown", function(ev){
+  dragged = false;
+  if (ev.button === 0 && view.max > 0) drag = { x: ev.clientX, t0: view.t0 };
 });
+cv.addEventListener("pointermove", function(ev){
+  if (drag && (dragged || Math.abs(ev.clientX - drag.x) > 4)){
+    if (!dragged){ dragged = true; cv.setPointerCapture(ev.pointerId); }
+    var perPx = view.span / (plotMap.X(view.t0 + view.span) - plotMap.X(view.t0));
+    scrollChart(drag.t0 - (ev.clientX - drag.x) * perPx);
+    cv.style.cursor = "grabbing";
+    return;
+  }
+  cv.style.cursor = hitPoint(ev) >= 0 ? "pointer" : view.max > 0 ? "grab" : "default";
+});
+["pointerup", "pointercancel"].forEach(function(e){
+  cv.addEventListener(e, function(){ drag = null; cv.style.cursor = "default"; });
+});
+cv.addEventListener("click", function(ev){ if (!dragged) select(hitPoint(ev), true); });
 
 /* ---- profile editing ------------------------------------------------- */
 
@@ -1098,7 +1176,7 @@ function updateFan(f){
 
 function updateControl(){
   var st = ctl ? ctl.state : null;
-  if (!holdShown){
+  if (ctl && !holdShown){
     holdShown = true;
     if (st === "hold"){ $("mhold").checked = true; showManualMode(); $("mp").value = ctl.hold / 100; }
   }
@@ -1286,6 +1364,7 @@ function ingest(j){
   if (sess !== null && sess !== sessionMs){
     sessionMs = sess;
     clearChart();
+    follow = true;
   }
 
   // First response: we asked from beyond the end, so it carries no samples,
@@ -1353,9 +1432,10 @@ function poll(){
     });
 }
 
-["ymin", "ymax", "xmax"].forEach(function(id){
+["ymin", "ymax"].forEach(function(id){
   $(id).addEventListener("input", redraw);
 });
+$("xmax").addEventListener("input", followEnd);
 
 $("pause").addEventListener("click", function(){
   paused = !paused;
